@@ -52,7 +52,7 @@ class InventoryProvider extends ChangeNotifier {
   /// Barang yang membutuhkan perhatian (Out of Stock tampil lebih dulu).
   List<Item> get needsAttention {
     final list =
-        _items.where((i) => i.status != StockService.available).toList();
+    _items.where((i) => i.status != StockService.available).toList();
     list.sort((a, b) {
       final aOut = a.status == StockService.outOfStock ? 0 : 1;
       final bOut = b.status == StockService.outOfStock ? 0 : 1;
@@ -72,7 +72,7 @@ class InventoryProvider extends ChangeNotifier {
 
   bool isInShoppingList(int? itemId) =>
       itemId != null &&
-      _shoppingItems.any((s) => s.itemId == itemId && !s.isPurchased);
+          _shoppingItems.any((s) => s.itemId == itemId && !s.isPurchased);
 
   // ------------------------------------------------------------------ Loading
 

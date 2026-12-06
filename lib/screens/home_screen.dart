@@ -1,4 +1,5 @@
 import 'package:flutter/material.dart';
+import 'package:omahsaya/widgets/scan_receipt_sheet.dart';
 import 'package:provider/provider.dart';
 
 import '../providers/inventory_provider.dart';
@@ -99,15 +100,37 @@ class HomeScreen extends StatelessWidget {
           // Quick Action
           FadeSlideIn(
             index: 3,
-            child: SizedBox(
-              width: double.infinity,
-              child: GradientButton(
-                label: 'Add Item',
-                icon: Icons.add_rounded,
-                onPressed: () => showItemFormSheet(context),
-              ),
+            child: Row(
+              children: [
+                Expanded(
+                  flex: 3,
+                  child: GradientButton(
+                    label: 'Add Item',
+                    icon: Icons.add_rounded,
+                    onPressed: () => showItemFormSheet(context),
+                  ),
+                ),
+                const SizedBox(width: 12),
+                Expanded(
+                  flex: 2,
+                  child: OutlinedButton.icon(
+                    onPressed: () => showScanReceiptSheet(context),
+                    icon: const Icon(Icons.document_scanner_rounded, size: 20),
+                    label: const Text('Scan Struk'),
+                    style: OutlinedButton.styleFrom(
+                      foregroundColor: AppColors.primary,
+                      side: BorderSide(color: AppColors.primary.withAlpha(120)),
+                      padding: const EdgeInsets.symmetric(vertical: 15),
+                      shape: RoundedRectangleBorder(
+                        borderRadius: BorderRadius.circular(14),
+                      ),
+                    ),
+                  ),
+                ),
+              ],
             ),
           ),
+
           const SizedBox(height: 26),
 
           const FadeSlideIn(index: 4, child: LowStockSection()),
