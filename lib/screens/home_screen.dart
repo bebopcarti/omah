@@ -1,5 +1,4 @@
 import 'package:flutter/material.dart';
-import 'package:omahsaya/widgets/scan_receipt_sheet.dart';
 import 'package:provider/provider.dart';
 
 import '../providers/inventory_provider.dart';
@@ -9,7 +8,9 @@ import '../widgets/fade_slide_in.dart';
 import '../widgets/gradient_widgets.dart';
 import '../widgets/hero_header.dart';
 import '../widgets/item_form_sheet.dart';
+import '../widgets/log_usage.dart';
 import '../widgets/low_stock_section.dart';
+import '../widgets/scan_receipt_sheet.dart';
 import '../widgets/stock_summary_card.dart';
 
 /// Home — Dashboard.
@@ -97,40 +98,39 @@ class HomeScreen extends StatelessWidget {
           ),
           const SizedBox(height: 16),
 
-          // Quick Action
+          // Quick Action (3 Aksi Utama: Add Item, Scan Struk, Log Usage)
           FadeSlideIn(
             index: 3,
             child: Row(
               children: [
                 Expanded(
-                  flex: 3,
-                  child: GradientButton(
-                    label: 'Add Item',
+                  child: _HomeQuickActionCard(
                     icon: Icons.add_rounded,
-                    onPressed: () => showItemFormSheet(context),
+                    label: 'Add Item',
+                    isPrimary: true,
+                    onTap: () => showItemFormSheet(context),
                   ),
                 ),
-                const SizedBox(width: 12),
+                const SizedBox(width: 10),
                 Expanded(
-                  flex: 2,
-                  child: OutlinedButton.icon(
-                    onPressed: () => showScanReceiptSheet(context),
-                    icon: const Icon(Icons.document_scanner_rounded, size: 20),
-                    label: const Text('Scan Struk'),
-                    style: OutlinedButton.styleFrom(
-                      foregroundColor: AppColors.primary,
-                      side: BorderSide(color: AppColors.primary.withAlpha(120)),
-                      padding: const EdgeInsets.symmetric(vertical: 15),
-                      shape: RoundedRectangleBorder(
-                        borderRadius: BorderRadius.circular(14),
-                      ),
-                    ),
+                  child: _HomeQuickActionCard(
+                    icon: Icons.document_scanner_rounded,
+                    label: 'Scan Struk',
+                    onTap: () => showScanReceiptSheet(context),
+                  ),
+                ),
+                const SizedBox(width: 10),
+                Expanded(
+                  child: _HomeQuickActionCard(
+                    icon: Icons.remove_circle_outline_rounded,
+                    label: 'Log Usage',
+                    accentColor: AppColors.lowStock,
+                    onTap: () => showLogUsageSheet(context),
                   ),
                 ),
               ],
             ),
           ),
-
           const SizedBox(height: 26),
 
           const FadeSlideIn(index: 4, child: LowStockSection()),
@@ -150,7 +150,7 @@ class HomeScreen extends StatelessWidget {
                       onPressed: () => Navigator.of(context).push(
                         MaterialPageRoute(
                           builder: (_) =>
-                              ChangeNotifierProvider<InventoryProvider>.value(
+                          ChangeNotifierProvider<InventoryProvider>.value(
                             value: provider,
                             child: const ActivityHistoryPage(),
                           ),
@@ -166,6 +166,80 @@ class HomeScreen extends StatelessWidget {
             ),
           ),
         ],
+      ),
+    );
+  }
+}
+
+class _HomeQuickActionCard extends StatelessWidget {
+  final IconData icon;
+  final String label;
+  final VoidCallback onTap;
+  final bool isPrimary;
+  final Color? accentColor;
+
+  const _HomeQuickActionCard({
+    required this.icon,
+    required this.label,
+    required this.onTap,
+    this.isPrimary = false,
+    this.accentColor,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    final color = accentColor ?? AppColors.primary;
+
+    return Container(
+      decoration: isPrimary
+          ? BoxDecoration(
+        color: AppColors.primary,
+        borderRadius: BorderRadius.circular(16),
+        boxShadow: [
+          BoxShadow(
+            color: AppColors.primary.withAlpha(60),
+            blurRadius: 10,
+            offset: const Offset(0, 4),
+          ),
+        ],
+      )
+          : AppTheme.cardDecoration(),
+      child: InkWell(
+        onTap: onTap,
+        borderRadius: BorderRadius.circular(16),
+        child: Padding(
+          padding: const EdgeInsets.symmetric(vertical: 14, horizontal: 8),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              Container(
+                padding: const EdgeInsets.all(8),
+                decoration: BoxDecoration(
+                  color: isPrimary
+                      ? Colors.white.withAlpha(35)
+                      : color.withAlpha(25),
+                  shape: BoxShape.circle,
+                ),
+                child: Icon(
+                  icon,
+                  size: 20,
+                  color: isPrimary ? Colors.white : color,
+                ),
+              ),
+              const SizedBox(height: 8),
+              Text(
+                label,
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: TextStyle(
+                  fontSize: 12,
+                  fontWeight: FontWeight.w700,
+                  color: isPrimary ? Colors.white : AppColors.text,
+                ),
+              ),
+            ],
+          ),
+        ),
       ),
     );
   }
