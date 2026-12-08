@@ -19,9 +19,15 @@ class Item {
 
   /// Nama kategori (hasil join dengan tabel `categories`).
   final String category;
+
+  /// Total stok hasil agregasi `SUM(stock_batches.quantity_remaining)`.
   final double quantity;
   final String unit;
   final double minimumStock;
+  final DateTime? createdAt;
+
+  /// Tanggal kedaluwarsa terdekat dari batch aktif (hasil agregasi `MIN(expiry_date)`).
+  final DateTime? nearestExpiryDate;
 
   Item({
     this.id,
@@ -31,6 +37,8 @@ class Item {
     required this.quantity,
     required this.unit,
     required this.minimumStock,
+    this.createdAt,
+    this.nearestExpiryDate,
   });
 
   /// Status stok dihitung otomatis (Smart Low Stock Detection).
@@ -44,6 +52,8 @@ class Item {
     double? quantity,
     String? unit,
     double? minimumStock,
+    DateTime? createdAt,
+    DateTime? nearestExpiryDate,
   }) {
     return Item(
       id: id ?? this.id,
@@ -53,16 +63,19 @@ class Item {
       quantity: quantity ?? this.quantity,
       unit: unit ?? this.unit,
       minimumStock: minimumStock ?? this.minimumStock,
+      createdAt: createdAt ?? this.createdAt,
+      nearestExpiryDate: nearestExpiryDate ?? this.nearestExpiryDate,
     );
   }
 
+  /// Tabel `items` v2 tidak lagi menyimpan kolom `quantity`.
   Map<String, dynamic> toMap() => {
         if (id != null) 'id': id,
         'category_id': categoryId,
         'name': name,
-        'quantity': quantity,
         'unit': unit,
         'minimum_stock': minimumStock,
+        'created_at': (createdAt ?? DateTime.now()).toIso8601String(),
       };
 
   factory Item.fromMap(Map<String, dynamic> map) => Item(
@@ -70,8 +83,15 @@ class Item {
         name: map['name'] as String,
         categoryId: map['category_id'] as int?,
         category: (map['category_name'] as String?) ?? 'Uncategorized',
-        quantity: (map['quantity'] as num).toDouble(),
+        quantity:
+            ((map['total_quantity'] ?? map['quantity'] ?? 0) as num).toDouble(),
         unit: map['unit'] as String,
         minimumStock: (map['minimum_stock'] as num).toDouble(),
+        createdAt: map['created_at'] != null
+            ? DateTime.tryParse(map['created_at'] as String)
+            : null,
+        nearestExpiryDate: map['nearest_expiry_date'] != null
+            ? DateTime.tryParse(map['nearest_expiry_date'] as String)
+            : null,
       );
 }

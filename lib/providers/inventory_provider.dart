@@ -2,7 +2,10 @@ import 'package:flutter/foundation.dart';
 
 import '../database/database_helper.dart';
 import '../models/item.dart';
+import '../models/receipt.dart';
+import '../models/receipt_line.dart';
 import '../models/shopping_item.dart';
+import '../models/stock_batch.dart';
 import '../models/stock_transaction.dart';
 import '../services/stock_service.dart';
 
@@ -35,7 +38,8 @@ class InventoryProvider extends ChangeNotifier {
     return _items.where((item) {
       final matchCategory =
           _selectedCategoryId == null || item.categoryId == _selectedCategoryId;
-      final matchSearch = query.isEmpty || item.name.toLowerCase().contains(query);
+      final matchSearch =
+          query.isEmpty || item.name.toLowerCase().contains(query);
       return matchCategory && matchSearch;
     }).toList();
   }
@@ -52,7 +56,7 @@ class InventoryProvider extends ChangeNotifier {
   /// Barang yang membutuhkan perhatian (Out of Stock tampil lebih dulu).
   List<Item> get needsAttention {
     final list =
-    _items.where((i) => i.status != StockService.available).toList();
+        _items.where((i) => i.status != StockService.available).toList();
     list.sort((a, b) {
       final aOut = a.status == StockService.outOfStock ? 0 : 1;
       final bOut = b.status == StockService.outOfStock ? 0 : 1;
@@ -72,17 +76,22 @@ class InventoryProvider extends ChangeNotifier {
 
   bool isInShoppingList(int? itemId) =>
       itemId != null &&
-          _shoppingItems.any((s) => s.itemId == itemId && !s.isPurchased);
+      _shoppingItems.any((s) => s.itemId == itemId && !s.isPurchased);
 
   // ------------------------------------------------------------------ Loading
 
   Future<void> load() async {
     _isLoading = true;
     notifyListeners();
-    _categories = await _db.getCategories();
-    await _reload();
-    _isLoading = false;
-    notifyListeners();
+    try {
+      _categories = await _db.getCategories();
+      await _reload();
+    } catch (e, st) {
+      debugPrint('Failed to load database: $e\n$st');
+    } finally {
+      _isLoading = false;
+      notifyListeners();
+    }
   }
 
   Future<void> _reload() async {
@@ -112,16 +121,20 @@ class InventoryProvider extends ChangeNotifier {
     required double quantity,
     required String unit,
     required double minimumStock,
+    DateTime? expiryDate,
   }) async {
     final category = _categories.firstWhere((c) => c.id == categoryId);
-    await _db.insertItem(Item(
-      name: name.trim(),
-      categoryId: categoryId,
-      category: category.name,
-      quantity: quantity,
-      unit: unit.trim(),
-      minimumStock: minimumStock,
-    ));
+    await _db.insertItem(
+      Item(
+        name: name.trim(),
+        categoryId: categoryId,
+        category: category.name,
+        quantity: quantity,
+        unit: unit.trim(),
+        minimumStock: minimumStock,
+      ),
+      expiryDate: expiryDate,
+    );
     await _reload();
   }
 
@@ -136,11 +149,15 @@ class InventoryProvider extends ChangeNotifier {
     await _reload();
   }
 
-  /// Quick Stock Adjustment. Mengembalikan pesan error atau null jika sukses.
+  /// Quick Stock Adjustment (mendukung FEFO & sumber transaksi).
+  /// Mengembalikan pesan error atau null jika sukses.
   Future<String?> adjustStock({
     required Item item,
     required String type,
     required double? change,
+    DateTime? expiryDate,
+    String source = StockTransaction.sourceManual,
+    String? note,
   }) async {
     final error = StockService.validateStockAdjustment(
       current: item.quantity,
@@ -149,20 +166,31 @@ class InventoryProvider extends ChangeNotifier {
     );
     if (error != null) return error;
 
-    final newQuantity = StockService.calculateStockAfterAdjustment(
-      item.quantity,
-      change!,
-      type,
-    );
     await _db.adjustStock(
       itemId: item.id!,
       type: type,
-      change: change,
-      newQuantity: newQuantity,
+      change: change!,
+      expiryDate: expiryDate,
+      source: source,
+      note: note,
     );
     await _reload();
     return null;
   }
+
+  // --------------------------------------------------------- Batches & Radar
+
+  Future<List<StockBatch>> getItemBatches(int itemId) =>
+      _db.getBatchesByItem(itemId);
+
+  Future<List<StockBatch>> getExpiringBatches({int withinDays = 7}) =>
+      _db.getExpiringBatches(withinDays: withinDays);
+
+  Future<List<StockTransaction>> getOutTransactionsForRadar(
+    int itemId, {
+    int days = 30,
+  }) =>
+      _db.getOutTransactionsByItem(itemId, days: days);
 
   // ----------------------------------------------------------------- Shopping
 
@@ -195,7 +223,8 @@ class InventoryProvider extends ChangeNotifier {
     await _reload();
   }
 
-  Future<void> updateShoppingQuantity(ShoppingItem item, double quantity) async {
+  Future<void> updateShoppingQuantity(
+      ShoppingItem item, double quantity) async {
     await _db.updateShoppingQuantity(item.id!, quantity);
     await _reload();
   }
@@ -210,8 +239,28 @@ class InventoryProvider extends ChangeNotifier {
     await _reload();
   }
 
-  Future<void> purchaseShoppingItem(ShoppingItem item, double quantity) async {
-    await _db.purchaseShoppingItem(item, quantity);
+  Future<void> purchaseShoppingItem(
+    ShoppingItem item,
+    double quantity, {
+    DateTime? expiryDate,
+  }) async {
+    await _db.purchaseShoppingItem(item, quantity, expiryDate: expiryDate);
     await _reload();
+  }
+
+  // ----------------------------------------------------------------- Receipts
+
+  Future<int> saveScannedReceipt({
+    required Receipt receipt,
+    required List<ReceiptLine> lines,
+    List<DateTime?>? expiryDates,
+  }) async {
+    final receiptId = await _db.saveReceiptWithLines(
+      receipt: receipt,
+      lines: lines,
+      expiryDates: expiryDates,
+    );
+    await _reload();
+    return receiptId;
   }
 }
