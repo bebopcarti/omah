@@ -1,0 +1,7 @@
+services:
+  receipt-ocr-api:
+    build: .
+    container_name: receipt-ocr-api
+    ports:
+      - "2323:2323"
+    restart: unless-stopped
