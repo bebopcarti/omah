@@ -9,7 +9,7 @@ from pydantic import BaseModel
 app = FastAPI(
     title="Receipt OCR Extraction API",
     description="Ekstraksi data struk pembelanjaan menggunakan Tesseract OCR",
-    version="1.0.0",
+    version="1.2.0",
 )
 
 
@@ -25,57 +25,154 @@ class ReceiptResponse(BaseModel):
     raw_text: str
 
 
+def deskew_image(gray: np.ndarray) -> np.ndarray:
+    """Meluruskan kemiringan struk agar kolom kiri dan kanan sejajar secara horizontal."""
+    inverted = cv2.bitwise_not(gray)
+    _, thresh = cv2.threshold(inverted, 0, 255, cv2.THRESH_BINARY + cv2.THRESH_OTSU)
+    coords = np.column_stack(np.where(thresh > 0))
+    if len(coords) < 50:
+        return gray
+
+    angle = cv2.minAreaRect(coords)[-1]
+    if angle < -45:
+        angle = -(90 + angle)
+    else:
+        angle = -angle
+
+    # Hanya koreksi kemiringan ringan (0.5 - 15 derajat) agar tidak memutar gambar ekstrem
+    if 0.5 < abs(angle) < 15.0:
+        h, w = gray.shape
+        center = (w // 2, h // 2)
+        matrix = cv2.getRotationMatrix2D(center, angle, 1.0)
+        return cv2.warpAffine(
+            gray,
+            matrix,
+            (w, h),
+            flags=cv2.INTER_CUBIC,
+            borderMode=cv2.BORDER_REPLICATE,
+        )
+    return gray
+
+
 def preprocess_image(image_bytes: bytes) -> np.ndarray:
-    """Membersihkan noise dan meningkatkan kontras gambar struk sebelum proses OCR."""
+    """Preprocessing khusus foto struk thermal resolusi rendah dan pencahayaan tidak merata."""
     np_arr = np.frombuffer(image_bytes, np.uint8)
     img = cv2.imdecode(np_arr, cv2.IMREAD_COLOR)
     if img is None:
         raise ValueError("File gambar tidak valid atau rusak.")
 
     gray = cv2.cvtColor(img, cv2.COLOR_BGR2GRAY)
+    gray = deskew_image(gray)
 
-    # Perbesar resolusi jika gambar terlalu kecil agar karakter angka terbaca jelas
+    # Upscale minimal 1800px (atau minimal 2.5x) sebelum thresholding agar stroke angka '1' tebal
     height, width = gray.shape
-    if width < 1000:
-        scale = 1000 / width
+    scale = max(2.5, 1800 / width) if width < 1800 else 1.0
+    if scale > 1.0:
         gray = cv2.resize(
-            gray, None, fx=scale, fy=scale, interpolation=cv2.INTER_CUBIC
+            gray, None, fx=scale, fy=scale, interpolation=cv2.INTER_LANCZOS4
         )
 
-    # Kurangi bintik noise kertas sambil mempertahankan ketajaman tepi huruf
-    denoised = cv2.bilateralFilter(gray, 9, 75, 75)
+    # CLAHE menormalkan kontras lokal tanpa terpengaruh tepi gelap di luar kertas struk
+    clahe = cv2.createCLAHE(clipLimit=2.0, tileGridSize=(8, 8))
+    contrast = clahe.apply(gray)
 
-    # Binarisasi adaptif untuk mengatasi pencahayaan foto yang tidak merata
+    # Unsharp mask mempertegas garis vertikal tipis (angka '1') dan tanda koma ribuan
+    blurred = cv2.GaussianBlur(contrast, (0, 0), sigmaX=2.0)
+    sharpened = cv2.addWeighted(contrast, 1.5, blurred, -0.5, 0)
+
+    # Adaptive Gaussian dengan blockSize besar (61) menjaga keutuhan karakter hasil upscale
     thresh = cv2.adaptiveThreshold(
-        denoised,
+        sharpened,
         255,
         cv2.ADAPTIVE_THRESH_GAUSSIAN_C,
         cv2.THRESH_BINARY,
-        31,
-        10,
+        61,
+        15,
     )
     return thresh
 
 
 def clean_price(price_str: str) -> int:
-    """Mengubah string harga (misal '15.000', 'Rp 15,000.00') menjadi integer."""
+    """Mengubah string harga menjadi integer bersih."""
     cleaned = re.sub(r"(?i)rp|\s", "", price_str)
-    # Hapus sen di belakang (,00 atau .00)
     cleaned = re.sub(r"[.,]00$", "", cleaned)
-    # Hapus pemisah ribuan
     digits = re.sub(r"[^\d]", "", cleaned)
     return int(digits) if digits else 0
 
 
+def normalize_ocr_line(line: str) -> str:
+    """Memperbaiki artefak umum OCR pada struk ritel (koma jadi spasi, angka 1 jadi huruf I/l)."""
+    # Gabungkan kolom total yang komanya terbaca sebagai spasi: "13500 13 500" -> "13500 13500"
+    line = re.sub(r"(\d{3,6})\s+(\d{1,2})\s+(\d{3})$", r"\1 \2\3", line)
+    # Gabungkan kolom harga satuan yang komanya terbaca sebagai spasi
+    line = re.sub(
+        r"(\b(?:\d{1,2}|[Il|i\]\[])\s+)(\d{1,2})\s+(\d{3})\s+(\d{4,6})$",
+        r"\1\2\3 \4",
+        line,
+    )
+    # Konversi karakter mirip angka '1' pada kolom QTY di antara nama barang dan 2 kolom harga
+    line = re.sub(
+        r"^(.+?)\s+[Il|i\]\[]\s+((?:Rp\.?\s*)?\d[\d.,]*)\s+((?:Rp\.?\s*)?\d[\d.,]*)$",
+        r"\g<1> 1 \2 \3",
+        line,
+    )
+    return line
+
+
+def split_merged_prices(qty: int, digits_str: str) -> Optional[tuple[int, int]]:
+    """Memecah kolom harga_satuan dan total_harga jika terbaca menempel tanpa spasi."""
+    if len(digits_str) < 7 or not digits_str.isdigit():
+        return None
+
+    for i in range(3, len(digits_str) - 2):
+        left_val = int(digits_str[:i])
+        right_val = int(digits_str[i:])
+        if left_val > 0 and qty * left_val == right_val:
+            return left_val, right_val
+    return None
+
+
+def reconcile_price(qty: int, unit_price: int, total_price: int) -> int:
+    """Memulihkan digit '1' depan yang terpotong melalui validasi silang qty, harga satuan, dan total."""
+    if unit_price <= 0:
+        return total_price
+    if total_price <= 0:
+        return qty * unit_price
+
+    expected_total = qty * unit_price
+    if expected_total == total_price:
+        return total_price
+
+    # Kasus qty = 1 (misal unit=13500 & total=3500, atau unit=3500 & total=13500)
+    if qty == 1:
+        u_str, t_str = str(unit_price), str(total_price)
+        if u_str.endswith(t_str) and len(u_str) > len(t_str):
+            return unit_price
+        if t_str.endswith(u_str) and len(t_str) > len(u_str):
+            return total_price
+        # Jika ada noise 1 digit di belakang (misal 9309 vs 9300), utamakan kolom total kanan
+        return total_price
+
+    # Kasus qty > 1 (misal 2 x 5500 = 11000, tetapi kolom total terbaca 1000 karena '1' depan hilang)
+    exp_str, tot_str = str(expected_total), str(total_price)
+    if exp_str.endswith(tot_str) or total_price < unit_price:
+        return expected_total
+
+    # Kasus harga_satuan kehilangan digit depan sementara total valid
+    if total_price % qty == 0:
+        implied_unit = total_price // qty
+        if str(implied_unit).endswith(str(unit_price)):
+            return total_price
+
+    return total_price
+
+
 def extract_date(text: str) -> Optional[str]:
-    """Mendeteksi tanggal pembelian dari berbagai format umum di struk."""
+    """Mendeteksi tanggal pembelian termasuk format DD.MM.YY-HH:MM (seperti 16.06.18-17:08)."""
     date_patterns = [
-        # DD/MM/YYYY, DD-MM-YYYY, DD.MM.YYYY atau tahun 2 digit
+        r"\b(\d{1,2}\.\d{1,2}\.\d{2,4})(?:-\d{1,2}:\d{2})?\b",
         r"\b(\d{1,2}[/-]\d{1,2}[/-]\d{2,4})\b",
-        r"\b(\d{1,2}\.\d{1,2}\.\d{2,4})\b",
-        # YYYY-MM-DD
         r"\b(\d{4}[/-]\d{1,2}[/-]\d{1,2})\b",
-        # Format nama bulan (misal: 08 Des 2026, 08 Dec 2026)
         r"\b(\d{1,2}\s+(?:Jan|Feb|Mar|Apr|Mei|May|Jun|Jul|Agu|Aug|Sep|Okt|Oct|Nov|Des|Dec)[a-z]*\s+\d{2,4})\b",
     ]
     for pattern in date_patterns:
@@ -85,75 +182,161 @@ def extract_date(text: str) -> Optional[str]:
     return None
 
 
+def apply_cancellation(items: list[ItemBarang], cancel_qty: int, cancel_price: int) -> None:
+    """Mengurangi atau menghapus item jika ditemukan baris 'CANCEL : (qty)(harga)'."""
+    for idx in range(len(items) - 1, -1, -1):
+        item = items[idx]
+        if item.harga_terdeteksi == cancel_price and item.jumlah_barang >= cancel_qty:
+            if item.jumlah_barang == cancel_qty:
+                items.pop(idx)
+            else:
+                unit_p = item.harga_terdeteksi // item.jumlah_barang
+                item.jumlah_barang -= cancel_qty
+                item.harga_terdeteksi = unit_p * item.jumlah_barang
+            return
+
+
 def parse_items(text: str) -> list[ItemBarang]:
-    """Mengekstrak daftar barang, jumlah, dan harga dari hasil mentah OCR."""
-    lines = [line.strip() for line in text.splitlines() if line.strip()]
+    """Mengekstrak daftar barang, jumlah, dan harga dari hasil OCR."""
+    raw_lines = [line.strip() for line in text.splitlines() if line.strip()]
     items: list[ItemBarang] = []
 
-    # Kata kunci baris non-produk yang harus diabaikan
     ignore_keywords = re.compile(
-        r"\b(total|subtotal|sub\s*total|tunai|cash|kembali|kembalian|change|"
+        r"\b(total|subtotal|sub\s*total|harga\s*jual|tunai|cash|kembali|kembalian|change|"
         r"ppn|tax|pajak|diskon|discount|hemat|voucher|debit|kredit|qris|"
-        r"ovo|gopay|dana|telp|npwp|kasir|struk|tgl|tanggal|terima\s*kasih)\b",
+        r"ovo|gopay|dana|telp|npwp|kasir|struk|tgl|tanggal|terima\s*kasih|anda\s*hemat)\b",
         re.IGNORECASE,
     )
 
-    # Pola 1: Satu baris -> "NAMA BARANG 2 x 15.000 30.000" atau "NAMA BARANG 2 15.000"
-    single_line_qty_price = re.compile(
-        r"^(?P<name>[A-Za-z0-9\s\-\./\(\)&]+?)\s+"
-        r"(?P<qty>\d{1,3})\s*(?:x|X|\*|pcs|PCS)?\s*"
-        r"(?:Rp\.?\s*)?(?P<unit_price>\d{1,3}(?:[.,]\d{3})+(?:[.,]00)?)"
-        r"(?:\s+(?:Rp\.?\s*)?(?P<total_price>\d{1,3}(?:[.,]\d{3})+(?:[.,]00)?))?$"
+    # Pola baris pembatalan: "CANCEL : (1)(26950) (26,950)"
+    cancel_pattern = re.compile(
+        r"CANCEL\s*:?\s*\(?(\d{1,3})\)?\s*\(?([\d.,]+)\)?",
+        re.IGNORECASE,
     )
 
-    # Pola 2: Satu baris tanpa qty eksplisit (asumsi qty = 1) -> "NAMA BARANG 15.000"
-    single_line_no_qty = re.compile(
-        r"^(?P<name>[A-Za-z][A-Za-z0-9\s\-\./\(\)&]{2,}?)\s+"
-        r"(?:Rp\.?\s*)?(?P<price>\d{1,3}(?:[.,]\d{3})+(?:[.,]00)?)$"
+    price_token = r"(?:Rp\.?\s*)?(?:\d{1,3}(?:[.,]\d{3})+|\d{3,7})(?:[.,]00)?"
+
+    # Pola 1 (3 kolom kanan Indomaret/Alfamart): "NAMA BARANG  1  13500  13,500"
+    three_col_pattern = re.compile(
+        rf"^(?P<name>.+?)\s+"
+        rf"(?P<qty>\d{{1,3}})\s*(?:x|X|\*|pcs|PCS)?\s+"
+        rf"(?P<unit_price>{price_token})\s+"
+        rf"(?P<total_price>{price_token})$"
     )
 
-    # Pola 3: Baris kedua pada format 2 baris -> "2 x 15.000  30.000" atau "2  15.000  30.000"
-    second_line_qty_price = re.compile(
-        r"^(?P<qty>\d{1,3})\s*(?:x|X|\*|pcs|PCS)?\s*"
-        r"(?:Rp\.?\s*)?(?P<unit_price>\d{1,3}(?:[.,]\d{3})+(?:[.,]00)?)"
-        r"(?:\s*=?\s*(?:Rp\.?\s*)?(?P<total_price>\d{1,3}(?:[.,]\d{3})+(?:[.,]00)?))?$"
+    # Pola 2 (Kolom harga satuan & total menempel): "NAMA BARANG  2  550011000"
+    merged_col_pattern = re.compile(
+        r"^(?P<name>.+?)\s+"
+        r"(?P<qty>\d{1,3})\s+"
+        r"(?P<merged>\d{7,14})$"
+    )
+
+    # Pola 3 (2 kolom dengan qty): "NAMA BARANG  2 x 13500"
+    two_col_qty_pattern = re.compile(
+        rf"^(?P<name>.+?)\s+"
+        rf"(?P<qty>\d{{1,3}})\s*(?:x|X|\*|pcs|PCS)?\s+"
+        rf"(?P<price>{price_token})$"
+    )
+
+    # Pola 4 (1 harga tanpa qty eksplisit; mengizinkan nama diawali angka seperti '0REO')
+    single_price_pattern = re.compile(
+        rf"^(?P<name>[A-Za-z0-9].+?)\s+"
+        rf"(?P<price>{price_token})$"
+    )
+
+    # Pola 5 (Format 2 baris): baris 1 nama barang, baris 2 "2 x 13500  27000"
+    second_line_pattern = re.compile(
+        rf"^(?P<qty>\d{{1,3}})\s*(?:x|X|\*|pcs|PCS)?\s*"
+        rf"(?P<unit_price>{price_token})"
+        rf"(?:\s*=?\s*(?P<total_price>{price_token}))?$"
     )
 
     i = 0
-    while i < len(lines):
-        line = lines[i]
+    while i < len(raw_lines):
+        line = normalize_ocr_line(raw_lines[i])
+
+        # Tangani baris CANCEL terlebih dahulu
+        m_cancel = cancel_pattern.search(line)
+        if m_cancel:
+            c_qty = int(m_cancel.group(1))
+            c_price = clean_price(m_cancel.group(2))
+            if c_price > 0:
+                apply_cancellation(items, c_qty, c_price)
+            i += 1
+            continue
 
         if ignore_keywords.search(line):
             i += 1
             continue
 
-        # Cek apakah baris ini nama barang dan baris berikutnya adalah qty + harga
-        if i + 1 < len(lines):
-            next_line = lines[i + 1]
-            m_next = second_line_qty_price.match(next_line)
-            if m_next and not re.search(r"\d{1,3}[.,]\d{3}", line):
+        # Cek format 2 baris
+        if i + 1 < len(raw_lines):
+            next_line = normalize_ocr_line(raw_lines[i + 1])
+            m_next = second_line_pattern.match(next_line)
+            if m_next and not re.search(r"\d{4,}", line) and re.search(r"[A-Za-z]{2,}", line):
                 qty = int(m_next.group("qty"))
-                price_raw = m_next.group("total_price") or m_next.group("unit_price")
-                price = clean_price(price_raw)
-                if price > 0:
+                u_price = clean_price(m_next.group("unit_price"))
+                t_price = (
+                    clean_price(m_next.group("total_price"))
+                    if m_next.group("total_price")
+                    else qty * u_price
+                )
+                final_price = reconcile_price(qty, u_price, t_price)
+                if final_price > 0:
                     items.append(
                         ItemBarang(
                             nama_barang=line,
                             jumlah_barang=qty,
-                            harga_terdeteksi=price,
+                            harga_terdeteksi=final_price,
                         )
                     )
                     i += 2
                     continue
 
-        # Cek format satu baris dengan kuantitas
-        m_single_qty = single_line_qty_price.match(line)
-        if m_single_qty:
-            name = m_single_qty.group("name").strip()
-            qty = int(m_single_qty.group("qty"))
-            price_raw = m_single_qty.group("total_price") or m_single_qty.group("unit_price")
-            price = clean_price(price_raw)
-            if price > 0 and not ignore_keywords.search(name):
+        # Cek format 3 kolom kanan (NAMA | QTY | HARGA SATUAN | TOTAL)
+        m_three = three_col_pattern.match(line)
+        if m_three:
+            name = m_three.group("name").strip()
+            qty = int(m_three.group("qty"))
+            u_price = clean_price(m_three.group("unit_price"))
+            t_price = clean_price(m_three.group("total_price"))
+            final_price = reconcile_price(qty, u_price, t_price)
+            if final_price > 0 and re.search(r"[A-Za-z]{2,}", name) and not ignore_keywords.search(name):
+                items.append(
+                    ItemBarang(
+                        nama_barang=name,
+                        jumlah_barang=qty,
+                        harga_terdeteksi=final_price,
+                    )
+                )
+                i += 1
+                continue
+
+        # Cek format kolom harga satuan & total menempel
+        m_merged = merged_col_pattern.match(line)
+        if m_merged:
+            name = m_merged.group("name").strip()
+            qty = int(m_merged.group("qty"))
+            split_res = split_merged_prices(qty, m_merged.group("merged"))
+            if split_res and re.search(r"[A-Za-z]{2,}", name) and not ignore_keywords.search(name):
+                _, t_price = split_res
+                items.append(
+                    ItemBarang(
+                        nama_barang=name,
+                        jumlah_barang=qty,
+                        harga_terdeteksi=t_price,
+                    )
+                )
+                i += 1
+                continue
+
+        # Cek format 2 kolom dengan qty
+        m_two = two_col_qty_pattern.match(line)
+        if m_two:
+            name = m_two.group("name").strip()
+            qty = int(m_two.group("qty"))
+            price = clean_price(m_two.group("price"))
+            if price > 0 and re.search(r"[A-Za-z]{2,}", name) and not ignore_keywords.search(name):
                 items.append(
                     ItemBarang(
                         nama_barang=name,
@@ -164,12 +347,18 @@ def parse_items(text: str) -> list[ItemBarang]:
                 i += 1
                 continue
 
-        # Cek format satu baris tanpa kuantitas (default qty = 1)
-        m_single_no_qty = single_line_no_qty.match(line)
-        if m_single_no_qty:
-            name = m_single_no_qty.group("name").strip()
-            price = clean_price(m_single_no_qty.group("price"))
-            if price > 0 and not ignore_keywords.search(name):
+        # Cek format 1 harga tanpa qty eksplisit
+        m_single = single_price_pattern.match(line)
+        if m_single:
+            name = m_single.group("name").strip()
+            price = clean_price(m_single.group("price"))
+            # Pastikan baris metadata/kode pos (misal "... SLEMAN, 5558") tidak dianggap item
+            if (
+                price >= 500
+                and re.search(r"[A-Za-z]{2,}", name)
+                and not ignore_keywords.search(name)
+                and not re.search(r"\b(?:RT|RW|KM|JL|KEC|KAB)\b", name, re.IGNORECASE)
+            ):
                 items.append(
                     ItemBarang(
                         nama_barang=name,
@@ -199,8 +388,7 @@ async def extract_receipt(file: UploadFile = File(...)):
     except ValueError as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from exc
 
-    # PSM 6 mengasumsikan satu blok teks seragam agar kolom pada struk tetap sejajar
-    tesseract_config = r"--oem 3 --psm 6"
+    tesseract_config = r"--oem 3 --psm 6 -c preserve_interword_spaces=1"
     raw_text = pytesseract.image_to_string(
         processed_img, lang="ind+eng", config=tesseract_config
     )
