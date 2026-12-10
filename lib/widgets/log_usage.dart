@@ -1,6 +1,8 @@
 import 'package:flutter/material.dart';
 import 'package:provider/provider.dart';
 
+import '../models/item.dart';
+import '../models/stock_transaction.dart';
 import '../providers/inventory_provider.dart';
 import '../services/stock_service.dart';
 import '../theme/app_theme.dart';
@@ -26,11 +28,12 @@ class _LogUsageSheet extends StatefulWidget {
 class _LogUsageSheetState extends State<_LogUsageSheet> {
   // 0 = pilih barang cepat, 1 = AI Quick Text
   int _selectedMode = 0;
+  bool _isSaving = false;
 
-  // state buat mode 0 (pilih barang cepat)
+  // state untuk mode 0 (pilih barang cepat)
   final Map<int, double> _usageAmounts = {};
 
-  // state buat mode 1 (AI Quick Text)
+  // state untuk mode 1 (AI Quick Text)
   final _textController = TextEditingController();
   bool _isParsing = false;
   List<_UsagePreviewItem> _aiParsedItems = [];
@@ -41,34 +44,151 @@ class _LogUsageSheetState extends State<_LogUsageSheet> {
     super.dispose();
   }
 
-  Future<void> _simulateAiParse() async {
-    if (_textController.text.trim().isEmpty) return;
-    setState(() => _isParsing = true);
-    await Future.delayed(const Duration(milliseconds: 900));
-    if (mounted) {
-      setState(() {
-        _isParsing = false;
-        _aiParsedItems = [
-          _UsagePreviewItem(name: 'Telur Ayam Negeri', usedQty: 3, unit: 'item'),
-          _UsagePreviewItem(name: 'Minyak Goreng 2L', usedQty: 0.2, unit: 'liter'),
-        ];
-      });
+  /// Mencocokkan teks pengguna dengan item yang tersedia di database
+  Future<void> _parseUsageText(List<Item> availableItems) async {
+    final input = _textController.text.trim();
+    if (input.isEmpty) return;
+
+    setState(() {
+      _isParsing = true;
+      _aiParsedItems = [];
+    });
+
+    await Future.delayed(const Duration(milliseconds: 400));
+    if (!mounted) return;
+
+    final lowerInput = input.toLowerCase();
+    final List<_UsagePreviewItem> matched = [];
+
+    for (final item in availableItems) {
+      if (item.id == null || item.quantity <= 0) continue;
+      final itemNameLower = item.name.toLowerCase();
+      final firstWord = itemNameLower.split(' ').first;
+
+      if (lowerInput.contains(itemNameLower) ||
+          (firstWord.length >= 3 && lowerInput.contains(firstWord))) {
+        // Cari angka tepat sebelum nama barang (misal: "3 telur" atau "200ml minyak")
+        final regex = RegExp(
+          r'(\d+(?:[.,]\d+)?)\s*(?:ml|gr|g|kg|l|liter|pcs|pouch|pack|box|carton|item|butir|bungkus)?\s*(?:of\s+)?' +
+              RegExp.escape(firstWord),
+        );
+        final match = regex.firstMatch(lowerInput);
+        double parsedQty = 1.0;
+
+        if (match != null) {
+          final rawNum = double.tryParse(match.group(1)!.replaceAll(',', '.'));
+          if (rawNum != null && rawNum > 0) {
+            // Konversi sederhana ml/gr ke liter/kg jika unit item di database liter/kg
+            final fullMatch = match.group(0)!;
+            if ((item.unit.toLowerCase() == 'liter' ||
+                item.unit.toLowerCase() == 'l' ||
+                item.unit.toLowerCase() == 'kg') &&
+                (fullMatch.contains('ml') || fullMatch.contains('gr'))) {
+              parsedQty = rawNum / 1000;
+            } else {
+              parsedQty = rawNum;
+            }
+          }
+        }
+
+        final cappedQty = parsedQty.clamp(0.01, item.quantity);
+        matched.add(
+          _UsagePreviewItem(
+            item: item,
+            usedQty: double.parse(cappedQty.toStringAsFixed(3)),
+          ),
+        );
+      }
     }
+
+    setState(() {
+      _isParsing = false;
+      _aiParsedItems = matched;
+    });
+
+    if (matched.isEmpty && mounted) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(
+          content: Text(
+            'No matching items found in your Inventory. Try mentioning the item name.',
+          ),
+        ),
+      );
+    }
+  }
+
+  /// Simpan pemakaian Mode 0 ke SQLite via InventoryProvider
+  Future<void> _submitManualUsage(
+      BuildContext context,
+      List<Item> availableItems,
+      ) async {
+    final provider = context.read<InventoryProvider>();
+    final messenger = ScaffoldMessenger.of(context);
+
+    final selectedEntries =
+    _usageAmounts.entries.where((e) => e.value > 0).toList();
+    if (selectedEntries.isEmpty) return;
+
+    setState(() => _isSaving = true);
+    int recordedCount = 0;
+
+    for (final entry in selectedEntries) {
+      final item = availableItems.where((i) => i.id == entry.key).firstOrNull;
+      if (item == null) continue;
+
+      final err = await provider.adjustStock(
+        item: item,
+        type: StockTransaction.typeOut,
+        change: entry.value,
+        note: 'Daily usage log',
+      );
+      if (err == null) recordedCount++;
+    }
+
+    if (!mounted) return;
+    setState(() => _isSaving = false);
+    Navigator.pop(context);
+    messenger.showSnackBar(
+      SnackBar(
+        content: Text('Recorded usage for $recordedCount item(s)!'),
+      ),
+    );
+  }
+
+  /// Simpan pemakaian Mode 1 (AI Quick Text) ke SQLite via InventoryProvider
+  Future<void> _submitAiUsage(BuildContext context) async {
+    if (_aiParsedItems.isEmpty) return;
+    final provider = context.read<InventoryProvider>();
+    final messenger = ScaffoldMessenger.of(context);
+
+    setState(() => _isSaving = true);
+    int recordedCount = 0;
+
+    for (final parsed in _aiParsedItems) {
+      final err = await provider.adjustStock(
+        item: parsed.item,
+        type: 'out',
+        change: parsed.usedQty,
+        note: 'AI Quick Text: ${_textController.text.trim()}',
+      );
+      if (err == null) recordedCount++;
+    }
+
+    if (!mounted) return;
+    setState(() => _isSaving = false);
+    Navigator.pop(context);
+    messenger.showSnackBar(
+      SnackBar(
+        content: Text('Recorded usage for $recordedCount item(s)!'),
+      ),
+    );
   }
 
   @override
   Widget build(BuildContext context) {
-    final items = context.watch<InventoryProvider>().items;
-
-    // dummy list kalo inventory di database masih kosong pas preview UI
-    final displayItems = items.isNotEmpty
-        ? items
-        : [
-      _DummyStockItem(id: 101, name: 'Beras Pandan Wangi', category: 'Grains & Staples', qty: 5, unit: 'kg'),
-      _DummyStockItem(id: 102, name: 'Telur Ayam Negeri', category: 'Protein & Eggs', qty: 15, unit: 'item'),
-      _DummyStockItem(id: 103, name: 'Susu UHT Full Cream', category: 'Dairy & Beverages', qty: 3, unit: 'carton'),
-      _DummyStockItem(id: 104, name: 'Sabun Cuci Piring', category: 'Cleaning Supplies', qty: 2, unit: 'pouch'),
-    ];
+    final allItems = context.watch<InventoryProvider>().items;
+    final availableItems =
+    allItems.where((item) => item.id != null && item.quantity > 0).toList();
 
     final totalSelectedManual =
         _usageAmounts.values.where((v) => v > 0).length;
@@ -171,146 +291,150 @@ class _LogUsageSheetState extends State<_LogUsageSheet> {
 
             // MODE 0: PILIH ITEM CEPAT
             if (_selectedMode == 0) ...[
-              ConstrainedBox(
-                constraints: const BoxConstraints(maxHeight: 280),
-                child: ListView.separated(
-                  shrinkWrap: true,
-                  itemCount: displayItems.length,
-                  separatorBuilder: (_, __) => const SizedBox(height: 8),
-                  itemBuilder: (context, index) {
-                    final dynamic item = displayItems[index];
-                    final int id = item.id ?? index;
-                    final String name = item.name;
-                    final String category = item.category;
-                    final double currentQty =
-                    item is _DummyStockItem ? item.qty : item.quantity;
-                    final String unit = item.unit;
+              if (availableItems.isEmpty)
+                Container(
+                  width: double.infinity,
+                  padding: const EdgeInsets.all(16),
+                  decoration: AppTheme.cardDecoration(),
+                  child: const Text(
+                    'No available stock in Inventory to log usage.',
+                    style: TextStyle(fontSize: 13, color: Colors.black54),
+                  ),
+                )
+              else
+                ConstrainedBox(
+                  constraints: const BoxConstraints(maxHeight: 280),
+                  child: ListView.separated(
+                    shrinkWrap: true,
+                    itemCount: availableItems.length,
+                    separatorBuilder: (_, __) => const SizedBox(height: 8),
+                    itemBuilder: (context, index) {
+                      final item = availableItems[index];
+                      final id = item.id!;
+                      final used = _usageAmounts[id] ?? 0.0;
 
-                    final used = _usageAmounts[id] ?? 0.0;
-
-                    return Container(
-                      padding: const EdgeInsets.symmetric(
-                        horizontal: 12,
-                        vertical: 10,
-                      ),
-                      decoration: AppTheme.cardDecoration(),
-                      child: Row(
-                        children: [
-                          CategoryAvatar(category: category, size: 38),
-                          const SizedBox(width: 10),
-                          Expanded(
-                            child: Column(
-                              crossAxisAlignment: CrossAxisAlignment.start,
+                      return Container(
+                        padding: const EdgeInsets.symmetric(
+                          horizontal: 12,
+                          vertical: 10,
+                        ),
+                        decoration: AppTheme.cardDecoration(),
+                        child: Row(
+                          children: [
+                            CategoryAvatar(category: item.category, size: 38),
+                            const SizedBox(width: 10),
+                            Expanded(
+                              child: Column(
+                                crossAxisAlignment: CrossAxisAlignment.start,
+                                children: [
+                                  Text(
+                                    item.name,
+                                    style: const TextStyle(
+                                      fontWeight: FontWeight.w700,
+                                      fontSize: 14,
+                                    ),
+                                  ),
+                                  Text(
+                                    'Available: ${StockService.formatQuantity(item.quantity)} ${item.unit}',
+                                    style: TextStyle(
+                                      fontSize: 12,
+                                      color: AppColors.text.withAlpha(150),
+                                    ),
+                                  ),
+                                ],
+                              ),
+                            ),
+                            // stepper pemakaian
+                            Row(
+                              mainAxisSize: MainAxisSize.min,
                               children: [
-                                Text(
-                                  name,
-                                  style: const TextStyle(
-                                    fontWeight: FontWeight.w700,
-                                    fontSize: 14,
+                                InkWell(
+                                  onTap: used > 0
+                                      ? () => setState(() {
+                                    final next = used - 1;
+                                    _usageAmounts[id] =
+                                    next < 0 ? 0 : next;
+                                  })
+                                      : null,
+                                  child: Container(
+                                    padding: const EdgeInsets.all(6),
+                                    decoration: BoxDecoration(
+                                      color: used > 0
+                                          ? AppColors.outOfStock.withAlpha(25)
+                                          : Colors.black.withAlpha(10),
+                                      borderRadius: BorderRadius.circular(8),
+                                    ),
+                                    child: Icon(
+                                      Icons.remove_rounded,
+                                      size: 16,
+                                      color: used > 0
+                                          ? AppColors.outOfStock
+                                          : Colors.black38,
+                                    ),
                                   ),
                                 ),
-                                Text(
-                                  'Available: ${StockService.formatQuantity(currentQty)} $unit',
-                                  style: TextStyle(
-                                    fontSize: 12,
-                                    color: AppColors.text.withAlpha(150),
+                                SizedBox(
+                                  width: 44,
+                                  child: Text(
+                                    used > 0
+                                        ? '-${StockService.formatQuantity(used)}'
+                                        : '0',
+                                    textAlign: TextAlign.center,
+                                    style: TextStyle(
+                                      fontWeight: FontWeight.w800,
+                                      fontSize: 13,
+                                      color: used > 0
+                                          ? AppColors.outOfStock
+                                          : AppColors.text.withAlpha(140),
+                                    ),
+                                  ),
+                                ),
+                                InkWell(
+                                  onTap: used < item.quantity
+                                      ? () => setState(() {
+                                    final step =
+                                    (item.quantity - used) < 1
+                                        ? (item.quantity - used)
+                                        : 1.0;
+                                    _usageAmounts[id] = double.parse(
+                                      (used + step).toStringAsFixed(3),
+                                    );
+                                  })
+                                      : null,
+                                  child: Container(
+                                    padding: const EdgeInsets.all(6),
+                                    decoration: BoxDecoration(
+                                      color: AppColors.primary.withAlpha(25),
+                                      borderRadius: BorderRadius.circular(8),
+                                    ),
+                                    child: const Icon(
+                                      Icons.add_rounded,
+                                      size: 16,
+                                      color: AppColors.primary,
+                                    ),
                                   ),
                                 ),
                               ],
                             ),
-                          ),
-                          // stepper pemakaian
-                          Row(
-                            mainAxisSize: MainAxisSize.min,
-                            children: [
-                              InkWell(
-                                onTap: used > 0
-                                    ? () => setState(() {
-                                  _usageAmounts[id] =
-                                      (used - 1).clamp(0, currentQty);
-                                })
-                                    : null,
-                                child: Container(
-                                  padding: const EdgeInsets.all(6),
-                                  decoration: BoxDecoration(
-                                    color: used > 0
-                                        ? AppColors.outOfStock.withAlpha(25)
-                                        : Colors.black.withAlpha(10),
-                                    borderRadius: BorderRadius.circular(8),
-                                  ),
-                                  child: Icon(
-                                    Icons.remove_rounded,
-                                    size: 16,
-                                    color: used > 0
-                                        ? AppColors.outOfStock
-                                        : Colors.black38,
-                                  ),
-                                ),
-                              ),
-                              SizedBox(
-                                width: 44,
-                                child: Text(
-                                  used > 0
-                                      ? '-${StockService.formatQuantity(used)}'
-                                      : '0',
-                                  textAlign: TextAlign.center,
-                                  style: TextStyle(
-                                    fontWeight: FontWeight.w800,
-                                    fontSize: 13,
-                                    color: used > 0
-                                        ? AppColors.outOfStock
-                                        : AppColors.text.withAlpha(140),
-                                  ),
-                                ),
-                              ),
-                              InkWell(
-                                onTap: used < currentQty
-                                    ? () => setState(() {
-                                  _usageAmounts[id] =
-                                      (used + 1).clamp(0, currentQty);
-                                })
-                                    : null,
-                                child: Container(
-                                  padding: const EdgeInsets.all(6),
-                                  decoration: BoxDecoration(
-                                    color: AppColors.primary.withAlpha(25),
-                                    borderRadius: BorderRadius.circular(8),
-                                  ),
-                                  child: const Icon(
-                                    Icons.add_rounded,
-                                    size: 16,
-                                    color: AppColors.primary,
-                                  ),
-                                ),
-                              ),
-                            ],
-                          ),
-                        ],
-                      ),
-                    );
-                  },
+                          ],
+                        ),
+                      );
+                    },
+                  ),
                 ),
-              ),
               const SizedBox(height: 16),
               SizedBox(
                 width: double.infinity,
                 child: GradientButton(
-                  label: totalSelectedManual > 0
-                      ? 'Enter the usage of ($totalSelectedManual item)'
-                      : 'Select the amount has been used',
+                  label: _isSaving
+                      ? 'Saving...'
+                      : (totalSelectedManual > 0
+                      ? 'Record Usage ($totalSelectedManual item)'
+                      : 'Select the amount used'),
                   icon: Icons.check_rounded,
-                  onPressed: totalSelectedManual == 0
+                  onPressed: (totalSelectedManual == 0 || _isSaving)
                       ? null
-                      : () {
-                    Navigator.pop(context);
-                    ScaffoldMessenger.of(context).showSnackBar(
-                      SnackBar(
-                        content: Text(
-                          'The use of $totalSelectedManual item has been recorded!',
-                        ),
-                      ),
-                    );
-                  },
+                      : () => _submitManualUsage(context, availableItems),
                 ),
               ),
             ]
@@ -320,6 +444,11 @@ class _LogUsageSheetState extends State<_LogUsageSheet> {
               TextField(
                 controller: _textController,
                 maxLines: 2,
+                onChanged: (_) {
+                  if (_aiParsedItems.isNotEmpty) {
+                    setState(() => _aiParsedItems = []);
+                  }
+                },
                 decoration: InputDecoration(
                   hintText:
                   'Example: "Finished cooking using 3 eggs and 200ml of oil"',
@@ -332,33 +461,26 @@ class _LogUsageSheetState extends State<_LogUsageSheet> {
                   ),
                 ),
               ),
-              const SizedBox(height: 8),
-              Wrap(
-                spacing: 8,
-                children: [
-                  ActionChip(
-                    label: const Text(
-                      'Use 3 eggs and 200ml of oil',
-                      style: TextStyle(fontSize: 11),
-                    ),
-                    onPressed: () {
-                      _textController.text =
-                      'Finished cooking using 3 eggs and 200ml of oil';
-                      _simulateAiParse();
-                    },
-                  ),
-                  ActionChip(
-                    label: const Text(
-                      '1 pouch of dish soap used up',
-                      style: TextStyle(fontSize: 11),
-                    ),
-                    onPressed: () {
-                      _textController.text = '1 pouch of dish soap used up';
-                      _simulateAiParse();
-                    },
-                  ),
-                ],
-              ),
+              if (availableItems.isNotEmpty) ...[
+                const SizedBox(height: 8),
+                Wrap(
+                  spacing: 8,
+                  children: [
+                    for (final sample in availableItems.take(2))
+                      ActionChip(
+                        label: Text(
+                          'Used 1 ${sample.unit} ${sample.name}',
+                          style: const TextStyle(fontSize: 11),
+                        ),
+                        onPressed: () {
+                          _textController.text =
+                          'Used 1 ${sample.unit} ${sample.name}';
+                          _parseUsageText(availableItems);
+                        },
+                      ),
+                  ],
+                ),
+              ],
               const SizedBox(height: 14),
               if (_aiParsedItems.isEmpty)
                 SizedBox(
@@ -366,7 +488,9 @@ class _LogUsageSheetState extends State<_LogUsageSheet> {
                   child: GradientButton(
                     label: _isParsing ? 'Analyzing...' : 'Usage Detection',
                     icon: Icons.auto_awesome_rounded,
-                    onPressed: _isParsing ? null : _simulateAiParse,
+                    onPressed: _isParsing
+                        ? null
+                        : () => _parseUsageText(availableItems),
                   ),
                 )
               else ...[
@@ -406,12 +530,12 @@ class _LogUsageSheetState extends State<_LogUsageSheet> {
                         const SizedBox(width: 10),
                         Expanded(
                           child: Text(
-                            u.name,
+                            u.item.name,
                             style: const TextStyle(fontWeight: FontWeight.w700),
                           ),
                         ),
                         Text(
-                          '-${u.usedQty} ${u.unit}',
+                          '-${StockService.formatQuantity(u.usedQty)} ${u.item.unit}',
                           style: const TextStyle(
                             fontWeight: FontWeight.w700,
                             color: AppColors.outOfStock,
@@ -425,16 +549,10 @@ class _LogUsageSheetState extends State<_LogUsageSheet> {
                 SizedBox(
                   width: double.infinity,
                   child: GradientButton(
-                    label: 'Confirm',
+                    label: _isSaving ? 'Saving...' : 'Confirm',
                     icon: Icons.check_rounded,
-                    onPressed: () {
-                      Navigator.pop(context);
-                      ScaffoldMessenger.of(context).showSnackBar(
-                        const SnackBar(
-                          content: Text('Usage log saved!'),
-                        ),
-                      );
-                    },
+                    onPressed:
+                    _isSaving ? null : () => _submitAiUsage(context),
                   ),
                 ),
               ],
@@ -504,30 +622,12 @@ class _ModeTabButton extends StatelessWidget {
   }
 }
 
-class _DummyStockItem {
-  final int id;
-  final String name;
-  final String category;
-  final double qty;
-  final String unit;
-
-  _DummyStockItem({
-    required this.id,
-    required this.name,
-    required this.category,
-    required this.qty,
-    required this.unit,
-  });
-}
-
 class _UsagePreviewItem {
-  final String name;
+  final Item item;
   final double usedQty;
-  final String unit;
 
   _UsagePreviewItem({
-    required this.name,
+    required this.item,
     required this.usedQty,
-    required this.unit,
   });
 }

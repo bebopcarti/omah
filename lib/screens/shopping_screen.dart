@@ -1,48 +1,28 @@
 import 'package:flutter/material.dart';
 import 'package:provider/provider.dart';
 
+import '../models/item.dart';
 import '../models/shopping_item.dart';
+import '../models/stock_transaction.dart';
 import '../providers/inventory_provider.dart';
 import '../services/stock_service.dart';
 import '../theme/app_theme.dart';
 import '../widgets/gradient_widgets.dart';
 
 /// Shopping — Shopping List.
-class ShoppingScreen extends StatefulWidget {
+class ShoppingScreen extends StatelessWidget {
   const ShoppingScreen({super.key});
-
-  @override
-  State<ShoppingScreen> createState() => _ShoppingScreenState();
-}
-
-class _ShoppingScreenState extends State<ShoppingScreen> {
-  // dummy Suggested Restock
-  final List<_RestockSuggestion> _dummySuggestions = [
-    _RestockSuggestion(
-      name: 'Fresh Milk UHT',
-      reason: 'Low stock • 1 box left',
-      suggestedQty: 2,
-      unit: 'box',
-    ),
-    _RestockSuggestion(
-      name: 'Chicken Eggs',
-      reason: 'Predicted to run out in 2 days',
-      suggestedQty: 1,
-      unit: 'tray',
-    ),
-    _RestockSuggestion(
-      name: 'Dishwashing Liquid',
-      reason: 'Out of stock',
-      suggestedQty: 2,
-      unit: 'pouch',
-    ),
-  ];
 
   @override
   Widget build(BuildContext context) {
     final provider = context.watch<InventoryProvider>();
     final pending = provider.pendingShopping;
     final purchased = provider.purchasedShopping;
+
+    // Ambil rekomendasi restock dari item Needs Attention yang belum masuk Shopping List
+    final suggestions = provider.needsAttention
+        .where((item) => !provider.isInShoppingList(item.id))
+        .toList();
 
     return Scaffold(
       backgroundColor: Colors.transparent,
@@ -63,8 +43,8 @@ class _ShoppingScreenState extends State<ShoppingScreen> {
           ),
           const SizedBox(height: 20),
 
-          // bagian Suggested Restock (rekomendasi belanja)
-          if (_dummySuggestions.isNotEmpty) ...[
+          // Bagian Suggested Restock (langsung dari database via InventoryProvider)
+          if (suggestions.isNotEmpty) ...[
             Row(
               children: [
                 const Icon(
@@ -76,7 +56,7 @@ class _ShoppingScreenState extends State<ShoppingScreen> {
                 const SectionTitle('Suggested Restock'),
                 const Spacer(),
                 Text(
-                  '${_dummySuggestions.length} items',
+                  '${suggestions.length} items',
                   style: TextStyle(
                     fontSize: 12,
                     fontWeight: FontWeight.w600,
@@ -90,23 +70,18 @@ class _ShoppingScreenState extends State<ShoppingScreen> {
               height: 118,
               child: ListView.separated(
                 scrollDirection: Axis.horizontal,
-                itemCount: _dummySuggestions.length,
+                itemCount: suggestions.length,
                 separatorBuilder: (_, __) => const SizedBox(width: 10),
                 itemBuilder: (context, index) {
-                  final suggestion = _dummySuggestions[index];
+                  final item = suggestions[index];
                   return _SuggestedRestockCard(
-                    suggestion: suggestion,
+                    item: item,
                     onAdd: () async {
-                      await provider.addCustomShoppingItem(
-                        name: suggestion.name,
-                        quantity: suggestion.suggestedQty,
-                        unit: suggestion.unit,
-                      );
-                      setState(() => _dummySuggestions.removeAt(index));
-                      if (context.mounted) {
+                      final added = await provider.addToShoppingList(item);
+                      if (context.mounted && added) {
                         ScaffoldMessenger.of(context).showSnackBar(
                           SnackBar(
-                            content: Text('${suggestion.name} added to To Buy'),
+                            content: Text('${item.name} added to To Buy'),
                           ),
                         );
                       }
@@ -118,7 +93,7 @@ class _ShoppingScreenState extends State<ShoppingScreen> {
             const SizedBox(height: 22),
           ],
 
-          // bagian To Buy
+          // Bagian To Buy
           const Align(
             alignment: Alignment.centerLeft,
             child: SectionTitle('To Buy'),
@@ -140,7 +115,7 @@ class _ShoppingScreenState extends State<ShoppingScreen> {
                 child: _ShoppingTile(item: s),
               ),
 
-          // bagian Purchased
+          // Bagian Purchased
           if (purchased.isNotEmpty) ...[
             const SizedBox(height: 20),
             Row(
@@ -250,16 +225,33 @@ class _ShoppingScreenState extends State<ShoppingScreen> {
 }
 
 class _SuggestedRestockCard extends StatelessWidget {
-  final _RestockSuggestion suggestion;
+  final Item item;
   final VoidCallback onAdd;
 
   const _SuggestedRestockCard({
-    required this.suggestion,
+    required this.item,
     required this.onAdd,
   });
 
+  String _buildReason() {
+    if (item.status == StockService.outOfStock) {
+      return 'Out of stock';
+    }
+    if (item.status == StockService.lowStock) {
+      return 'Low stock • ${StockService.formatQuantity(item.quantity)} ${item.unit} left';
+    }
+    return 'Expiring soon • restock fresh';
+  }
+
+  double _suggestedQuantity() {
+    final diff = item.minimumStock - item.quantity;
+    return diff > 0 ? diff : 1.0;
+  }
+
   @override
   Widget build(BuildContext context) {
+    final isOut = item.status == StockService.outOfStock;
+
     return Container(
       width: 210,
       padding: const EdgeInsets.all(12),
@@ -272,7 +264,7 @@ class _SuggestedRestockCard extends StatelessWidget {
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
               Text(
-                suggestion.name,
+                item.name,
                 maxLines: 1,
                 overflow: TextOverflow.ellipsis,
                 style: const TextStyle(
@@ -282,12 +274,12 @@ class _SuggestedRestockCard extends StatelessWidget {
               ),
               const SizedBox(height: 3),
               Text(
-                suggestion.reason,
+                _buildReason(),
                 maxLines: 1,
                 overflow: TextOverflow.ellipsis,
-                style: const TextStyle(
+                style: TextStyle(
                   fontSize: 11,
-                  color: AppColors.lowStock,
+                  color: isOut ? AppColors.outOfStock : AppColors.lowStock,
                   fontWeight: FontWeight.w600,
                 ),
               ),
@@ -297,7 +289,7 @@ class _SuggestedRestockCard extends StatelessWidget {
             mainAxisAlignment: MainAxisAlignment.spaceBetween,
             children: [
               Text(
-                '${StockService.formatQuantity(suggestion.suggestedQty)} ${suggestion.unit}',
+                '${StockService.formatQuantity(_suggestedQuantity())} ${item.unit}',
                 style: TextStyle(
                   fontSize: 12,
                   fontWeight: FontWeight.w700,
@@ -345,29 +337,89 @@ class _SuggestedRestockCard extends StatelessWidget {
   }
 }
 
+class _PurchaseResult {
+  final double qty;
+  final DateTime? expiryDate;
+  final bool syncToInventory;
+
+  const _PurchaseResult({
+    required this.qty,
+    required this.expiryDate,
+    required this.syncToInventory,
+  });
+}
+
 class _ShoppingTile extends StatelessWidget {
   final ShoppingItem item;
 
   const _ShoppingTile({required this.item});
 
-  /// buka bottom sheet purchase confirmation
+  /// Buka bottom sheet purchase confirmation & sinkronkan ke Inventory + Batch
+  /// Buka bottom sheet purchase confirmation & sinkronkan ke Inventory + Batch
   Future<void> _openPurchaseConfirmation(BuildContext context) async {
     final provider = context.read<InventoryProvider>();
     final messenger = ScaffoldMessenger.of(context);
 
-    final confirmedQty = await showModalBottomSheet<double>(
+    final result = await showModalBottomSheet<_PurchaseResult>(
       context: context,
       isScrollControlled: true,
       backgroundColor: Colors.transparent,
       builder: (_) => _PurchaseConfirmationSheet(item: item),
     );
 
-    if (confirmedQty != null) {
-      await provider.purchaseShoppingItem(item, confirmedQty);
-      messenger.showSnackBar(
-        SnackBar(content: Text('${item.name} marked as purchased')),
-      );
+    if (result == null) return;
+
+    // 1. Tandai purchased di Shopping List
+    await provider.purchaseShoppingItem(item, result.qty);
+
+    // 2. Jika Sync to Home Inventory aktif, tambahkan stok + batch expiry ke SQLite
+    if (result.syncToInventory) {
+      Item? targetItem;
+      if (item.itemId != null) {
+        targetItem =
+            provider.items.where((i) => i.id == item.itemId).firstOrNull;
+      }
+      targetItem ??= provider.items
+          .where(
+            (i) => i.name.trim().toLowerCase() == item.name.trim().toLowerCase(),
+      )
+          .firstOrNull;
+
+      if (targetItem != null && targetItem.id != null) {
+        await provider.adjustStock(
+          item: targetItem,
+          type: StockTransaction.typeIn,
+          change: result.qty,
+          expiryDate: result.expiryDate,
+          source: StockTransaction.sourceShopping,
+          note: 'Purchased from Shopping List',
+        );
+      } else {
+        // Item custom yang belum ada di Inventory -> buat item baru
+        final defaultCategory =
+        provider.categories.isNotEmpty ? provider.categories.first : null;
+        if (defaultCategory?.id != null) {
+          await provider.addItem(
+            name: item.name,
+            categoryId: defaultCategory!.id!,
+            quantity: result.qty,
+            unit: item.unit,
+            minimumStock: 1,
+            expiryDate: result.expiryDate,
+          );
+        }
+      }
     }
+
+    messenger.showSnackBar(
+      SnackBar(
+        content: Text(
+          result.syncToInventory
+              ? '${item.name} purchased & added to Inventory'
+              : '${item.name} marked as purchased',
+        ),
+      ),
+    );
   }
 
   @override
@@ -449,7 +501,7 @@ class _PurchaseConfirmationSheetState
     _qtyController = TextEditingController(
       text: StockService.formatQuantity(widget.item.quantity),
     );
-    _addToInventory = widget.item.itemId != null;
+    _addToInventory = true;
   }
 
   @override
@@ -501,7 +553,7 @@ class _PurchaseConfirmationSheetState
             ),
             const SizedBox(height: 18),
 
-            // konfirmasi pembelian
+            // Konfirmasi pembelian
             Row(
               children: [
                 Container(
@@ -542,7 +594,7 @@ class _PurchaseConfirmationSheetState
             ),
             const SizedBox(height: 20),
 
-            // input jumlah aktual dibeli + (- / +)
+            // Input jumlah aktual dibeli + (- / +)
             const Text(
               'Actual Quantity Bought',
               style: TextStyle(fontSize: 13, fontWeight: FontWeight.w700),
@@ -594,7 +646,7 @@ class _PurchaseConfirmationSheetState
             ),
             const SizedBox(height: 16),
 
-            // pilihan tanggal kedaluwarsa (Batch Expiry)
+            // Pilihan tanggal kedaluwarsa (Batch Expiry)
             Container(
               decoration: AppTheme.cardDecoration(),
               child: ListTile(
@@ -623,7 +675,7 @@ class _PurchaseConfirmationSheetState
             ),
             const SizedBox(height: 10),
 
-            // Switch Sinkronisasi ke Inventory
+            // Switch sinkronisasi ke Inventory
             Container(
               decoration: AppTheme.cardDecoration(),
               child: SwitchListTile(
@@ -643,7 +695,7 @@ class _PurchaseConfirmationSheetState
             ),
             const SizedBox(height: 20),
 
-            // konfirmasi
+            // Konfirmasi
             SizedBox(
               width: double.infinity,
               child: GradientButton(
@@ -655,7 +707,14 @@ class _PurchaseConfirmationSheetState
                     setState(() => _error = 'Enter a quantity greater than 0');
                     return;
                   }
-                  Navigator.pop(context, q);
+                  Navigator.pop(
+                    context,
+                    _PurchaseResult(
+                      qty: q,
+                      expiryDate: _expiryDate,
+                      syncToInventory: _addToInventory,
+                    ),
+                  );
                 },
               ),
             ),
@@ -665,309 +724,3 @@ class _PurchaseConfirmationSheetState
     );
   }
 }
-
-class _RestockSuggestion {
-  final String name;
-  final String reason;
-  final double suggestedQty;
-  final String unit;
-
-  _RestockSuggestion({
-    required this.name,
-    required this.reason,
-    required this.suggestedQty,
-    required this.unit,
-  });
-}
-
-
-// import 'package:flutter/material.dart';
-// import 'package:provider/provider.dart';
-//
-// import '../models/shopping_item.dart';
-// import '../providers/inventory_provider.dart';
-// import '../services/stock_service.dart';
-// import '../theme/app_theme.dart';
-// import '../widgets/gradient_widgets.dart';
-//
-// /// Shopping — Shopping List.
-// class ShoppingScreen extends StatelessWidget {
-//   const ShoppingScreen({super.key});
-//
-//   @override
-//   Widget build(BuildContext context) {
-//     final provider = context.watch<InventoryProvider>();
-//     final pending = provider.pendingShopping;
-//     final purchased = provider.purchasedShopping;
-//
-//     return Scaffold(
-//       backgroundColor: Colors.transparent,
-//       floatingActionButton: FloatingActionButton.extended(heroTag: null,
-//         onPressed: () => _showAddDialog(context),
-//         icon: const Icon(Icons.add),
-//         label: const Text('Add'),
-//       ),
-//       body: ListView(
-//         padding: const EdgeInsets.fromLTRB(20, 20, 20, 96),
-//         children: [
-//           const GradientText(text: 'Shopping List'),
-//           const SizedBox(height: 4),
-//           Text(
-//             'Plan what to buy next.',
-//             style: TextStyle(color: AppColors.text.withAlpha(170)),
-//           ),
-//           const SizedBox(height: 20),
-//           const Align(
-//             alignment: Alignment.centerLeft,
-//             child: SectionTitle('To Buy'),
-//           ),
-//           const SizedBox(height: 10),
-//           if (pending.isEmpty)
-//             Container(
-//               width: double.infinity,
-//               padding: const EdgeInsets.all(16),
-//               decoration: AppTheme.cardDecoration(),
-//               child: const Text(
-//                 'Nothing to buy. Add items from Inventory or tap "Add".',
-//               ),
-//             )
-//           else
-//             for (final s in pending)
-//               Padding(
-//                 padding: const EdgeInsets.only(bottom: 8),
-//                 child: _ShoppingTile(item: s),
-//               ),
-//           if (purchased.isNotEmpty) ...[
-//             const SizedBox(height: 20),
-//             Row(
-//               mainAxisAlignment: MainAxisAlignment.spaceBetween,
-//               children: [
-//                 const Text(
-//                   'Purchased',
-//                   style: TextStyle(fontSize: 18, fontWeight: FontWeight.w700),
-//                 ),
-//                 TextButton(
-//                   onPressed: provider.clearPurchased,
-//                   child: const Text('Clear'),
-//                 ),
-//               ],
-//             ),
-//             const SizedBox(height: 6),
-//             for (final s in purchased)
-//               Padding(
-//                 padding: const EdgeInsets.only(bottom: 8),
-//                 child: _ShoppingTile(item: s),
-//               ),
-//           ],
-//         ],
-//       ),
-//     );
-//   }
-//
-//   Future<void> _showAddDialog(BuildContext context) async {
-//     final provider = context.read<InventoryProvider>();
-//     final name = TextEditingController();
-//     final qty = TextEditingController(text: '1');
-//     final unit = TextEditingController(text: 'pcs');
-//     final formKey = GlobalKey<FormState>();
-//
-//     final ok = await showDialog<bool>(
-//       context: context,
-//       builder: (ctx) => AlertDialog(
-//         title: const Text('Add to Shopping List'),
-//         content: Form(
-//           key: formKey,
-//           child: Column(
-//             mainAxisSize: MainAxisSize.min,
-//             children: [
-//               TextFormField(
-//                 controller: name,
-//                 textCapitalization: TextCapitalization.words,
-//                 decoration: AppTheme.inputDecoration('Item Name'),
-//                 validator: (v) =>
-//                     (v == null || v.trim().isEmpty) ? 'Required' : null,
-//               ),
-//               const SizedBox(height: 12),
-//               Row(
-//                 crossAxisAlignment: CrossAxisAlignment.start,
-//                 children: [
-//                   Expanded(
-//                     child: TextFormField(
-//                       controller: qty,
-//                       keyboardType:
-//                           const TextInputType.numberWithOptions(decimal: true),
-//                       decoration: AppTheme.inputDecoration('Qty'),
-//                       validator: (v) {
-//                         final p = StockService.parseQuantity(v ?? '');
-//                         return (p == null || p <= 0) ? 'Invalid' : null;
-//                       },
-//                     ),
-//                   ),
-//                   const SizedBox(width: 12),
-//                   Expanded(
-//                     child: TextFormField(
-//                       controller: unit,
-//                       decoration: AppTheme.inputDecoration('Unit'),
-//                       validator: (v) =>
-//                           (v == null || v.trim().isEmpty) ? 'Required' : null,
-//                     ),
-//                   ),
-//                 ],
-//               ),
-//             ],
-//           ),
-//         ),
-//         actions: [
-//           TextButton(
-//             onPressed: () => Navigator.pop(ctx, false),
-//             child: const Text('Cancel'),
-//           ),
-//           FilledButton(
-//             onPressed: () {
-//               if (formKey.currentState!.validate()) Navigator.pop(ctx, true);
-//             },
-//             child: const Text('Add'),
-//           ),
-//         ],
-//       ),
-//     );
-//
-//     if (ok == true) {
-//       await provider.addCustomShoppingItem(
-//         name: name.text,
-//         quantity: StockService.parseQuantity(qty.text)!,
-//         unit: unit.text,
-//       );
-//     }
-//     name.dispose();
-//     qty.dispose();
-//     unit.dispose();
-//   }
-// }
-//
-// class _ShoppingTile extends StatelessWidget {
-//   final ShoppingItem item;
-//
-//   const _ShoppingTile({required this.item});
-//
-//   Future<void> _purchase(BuildContext context) async {
-//     final provider = context.read<InventoryProvider>();
-//     final messenger = ScaffoldMessenger.of(context);
-//     final controller =
-//         TextEditingController(text: StockService.formatQuantity(item.quantity));
-//     String? error;
-//
-//     final confirmed = await showDialog<double>(
-//       context: context,
-//       builder: (ctx) => StatefulBuilder(
-//         builder: (ctx, setState) => AlertDialog(
-//           title: Text('Purchased: ${item.name}'),
-//           content: Column(
-//             mainAxisSize: MainAxisSize.min,
-//             crossAxisAlignment: CrossAxisAlignment.start,
-//             children: [
-//               TextField(
-//                 controller: controller,
-//                 autofocus: true,
-//                 keyboardType:
-//                     const TextInputType.numberWithOptions(decimal: true),
-//                 decoration: AppTheme.inputDecoration('Purchased quantity')
-//                     .copyWith(suffixText: item.unit, errorText: error),
-//               ),
-//               const SizedBox(height: 10),
-//               Text(
-//                 item.itemId != null
-//                     ? 'Inventory stock will be updated automatically.'
-//                     : 'This item is not in Inventory, so only the list is updated.',
-//                 style: TextStyle(
-//                   fontSize: 12,
-//                   color: AppColors.text.withAlpha(170),
-//                 ),
-//               ),
-//             ],
-//           ),
-//           actions: [
-//             TextButton(
-//               onPressed: () => Navigator.pop(ctx),
-//               child: const Text('Cancel'),
-//             ),
-//             FilledButton(
-//               onPressed: () {
-//                 final q = StockService.parseQuantity(controller.text);
-//                 if (q == null || q <= 0) {
-//                   setState(() => error = 'Enter a quantity greater than zero');
-//                   return;
-//                 }
-//                 Navigator.pop(ctx, q);
-//               },
-//               child: const Text('Confirm'),
-//             ),
-//           ],
-//         ),
-//       ),
-//     );
-//     controller.dispose();
-//
-//     if (confirmed != null) {
-//       await provider.purchaseShoppingItem(item, confirmed);
-//       messenger.showSnackBar(
-//         SnackBar(content: Text('${item.name} marked as purchased')),
-//       );
-//     }
-//   }
-//
-//   @override
-//   Widget build(BuildContext context) {
-//     final provider = context.read<InventoryProvider>();
-//     final done = item.isPurchased;
-//
-//     return Container(
-//       padding: const EdgeInsets.fromLTRB(16, 10, 4, 10),
-//       decoration: AppTheme.cardDecoration(),
-//       child: Row(
-//         children: [
-//           Expanded(
-//             child: Column(
-//               crossAxisAlignment: CrossAxisAlignment.start,
-//               children: [
-//                 Text(
-//                   item.name,
-//                   style: TextStyle(
-//                     fontWeight: FontWeight.w700,
-//                     fontSize: 15,
-//                     decoration: done ? TextDecoration.lineThrough : null,
-//                     color: done ? AppColors.text.withAlpha(130) : null,
-//                   ),
-//                 ),
-//                 const SizedBox(height: 2),
-//                 Text(
-//                   '${StockService.formatQuantity(item.quantity)} ${item.unit}',
-//                   style: TextStyle(
-//                     fontSize: 13,
-//                     color: AppColors.text.withAlpha(150),
-//                   ),
-//                 ),
-//               ],
-//             ),
-//           ),
-//           if (done)
-//             const Padding(
-//               padding: EdgeInsets.only(right: 12),
-//               child: Icon(Icons.check_circle, color: AppColors.available),
-//             )
-//           else ...[
-//             TextButton(
-//               onPressed: () => _purchase(context),
-//               child: const Text('Purchased'),
-//             ),
-//             IconButton(
-//               tooltip: 'Remove',
-//               icon: const Icon(Icons.delete_outline),
-//               onPressed: () => provider.removeShoppingItem(item),
-//             ),
-//           ],
-//         ],
-//       ),
-//     );
-//   }
-// }

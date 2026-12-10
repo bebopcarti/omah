@@ -1,5 +1,10 @@
 import 'package:flutter/material.dart';
+import 'package:provider/provider.dart';
 
+import '../models/item.dart';
+import '../models/stock_transaction.dart';
+import '../providers/inventory_provider.dart';
+import '../services/stock_service.dart';
 import '../theme/app_theme.dart';
 import 'gradient_widgets.dart';
 
@@ -22,6 +27,7 @@ class _NaturalLanguageSheet extends StatefulWidget {
 class _NaturalLanguageSheetState extends State<_NaturalLanguageSheet> {
   final _controller = TextEditingController();
   bool _isParsing = false;
+  bool _isSaving = false;
   List<_ParsedAction> _parsedResults = [];
 
   @override
@@ -30,35 +36,143 @@ class _NaturalLanguageSheetState extends State<_NaturalLanguageSheet> {
     super.dispose();
   }
 
-  Future<void> _simulateParse() async {
-    if (_controller.text.trim().isEmpty) return;
-    setState(() => _isParsing = true);
-    await Future.delayed(const Duration(milliseconds: 900));
+  Future<void> _parseText(List<Item> inventoryItems) async {
+    final input = _controller.text.trim();
+    if (input.isEmpty) return;
 
-    // DUMMY HASIL PARSING AI PAKE SUARA
-    if (mounted) {
-      setState(() {
-        _isParsing = false;
-        _parsedResults = [
-          _ParsedAction(
-            type: 'IN',
-            name: 'Telur Ayam',
-            qty: 1,
-            unit: 'tray',
-          ),
-          _ParsedAction(
-            type: 'OUT',
-            name: 'Beras Pandan Wangi',
-            qty: 1.5,
-            unit: 'kg',
-          ),
-        ];
-      });
+    setState(() {
+      _isParsing = true;
+      _parsedResults = [];
+    });
+
+    await Future.delayed(const Duration(milliseconds: 350));
+    if (!mounted) return;
+
+    // Pisahkan kalimat jika ada lebih dari satu aktivitas ("&", "and", "dan", ",")
+    final clauses = input
+        .toLowerCase()
+        .split(RegExp(r'\s*(?:,|&|\band\b|\bdan\b)\s*'))
+        .where((c) => c.trim().isNotEmpty);
+
+    final List<_ParsedAction> matched = [];
+    bool lastWasAddition = true; // default IN jika tidak ada kata kerja
+
+    for (final clause in clauses) {
+      final isOut = RegExp(
+        r'(?:^|\s|-)(?:use|used|using|consume|consumed|finish|finished|pakai|terpakai|habis|kurang)(?:\s|$)',
+      ).hasMatch(clause);
+      final isIn = RegExp(
+        r'(?:^|\s|\+)(?:buy|bought|restock|add|added|get|got|beli|tambah|masuk)(?:\s|$)',
+      ).hasMatch(clause);
+
+      final bool isAddition;
+      if (isOut) {
+        isAddition = false;
+      } else if (isIn) {
+        isAddition = true;
+      } else {
+        isAddition = lastWasAddition;
+      }
+      lastWasAddition = isAddition;
+
+      for (final item in inventoryItems) {
+        if (item.id == null) continue;
+        final itemNameLower = item.name.toLowerCase();
+        final firstWord = itemNameLower.split(' ').first;
+
+        if (clause.contains(itemNameLower) ||
+            (firstWord.length >= 3 && clause.contains(firstWord))) {
+          final regex = RegExp(
+            r'(\d+(?:[.,]\d+)?)\s*(?:ml|gr|g|kg|l|liter|pcs|pouch|pack|box|carton|item|butir|bungkus|loaf|tray)?\s*(?:of\s+)?' +
+                RegExp.escape(firstWord),
+          );
+          final match = regex.firstMatch(clause);
+          double parsedQty = 1.0;
+
+          if (match != null) {
+            final rawNum =
+            double.tryParse(match.group(1)!.replaceAll(',', '.'));
+            if (rawNum != null && rawNum > 0) {
+              final fullMatch = match.group(0)!;
+              if ((item.unit.toLowerCase() == 'liter' ||
+                  item.unit.toLowerCase() == 'l' ||
+                  item.unit.toLowerCase() == 'kg') &&
+                  (fullMatch.contains('ml') || fullMatch.contains('gr'))) {
+                parsedQty = rawNum / 1000;
+              } else {
+                parsedQty = rawNum;
+              }
+            }
+          }
+
+          // Jika OUT, batasi maksimal sejumlah stok tersedia
+          if (!isAddition) {
+            if (item.quantity <= 0) continue;
+            parsedQty = parsedQty.clamp(0.01, item.quantity);
+          }
+
+          matched.add(
+            _ParsedAction(
+              item: item,
+              type: isAddition
+                  ? StockTransaction.typeIn
+                  : StockTransaction.typeOut,
+              qty: double.parse(parsedQty.toStringAsFixed(3)),
+            ),
+          );
+          break;
+        }
+      }
     }
+
+    setState(() {
+      _isParsing = false;
+      _parsedResults = matched;
+    });
+
+    if (matched.isEmpty && mounted) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(
+          content: Text(
+            'No matching items found in Inventory. Mention an existing item name.',
+          ),
+        ),
+      );
+    }
+  }
+
+  Future<void> _saveToInventory(BuildContext context) async {
+    if (_parsedResults.isEmpty) return;
+    final provider = context.read<InventoryProvider>();
+    final messenger = ScaffoldMessenger.of(context);
+
+    setState(() => _isSaving = true);
+    int successCount = 0;
+
+    for (final act in _parsedResults) {
+      final err = await provider.adjustStock(
+        item: act.item,
+        type: act.type,
+        change: act.qty,
+        note: 'Quick Log: ${_controller.text.trim()}',
+      );
+      if (err == null) successCount++;
+    }
+
+    if (!mounted) return;
+    setState(() => _isSaving = false);
+    Navigator.pop(context);
+    messenger.showSnackBar(
+      SnackBar(
+        content: Text('Updated stock for $successCount item(s)!'),
+      ),
+    );
   }
 
   @override
   Widget build(BuildContext context) {
+    final inventoryItems = context.watch<InventoryProvider>().items;
+
     return Container(
       padding: EdgeInsets.fromLTRB(
         20,
@@ -99,7 +213,7 @@ class _NaturalLanguageSheetState extends State<_NaturalLanguageSheet> {
             ),
             const SizedBox(height: 6),
             Text(
-              'Enter your stock activity:',
+              'Enter your stock activity (add or use):',
               style: TextStyle(
                 fontSize: 13,
                 color: AppColors.text.withAlpha(160),
@@ -111,9 +225,14 @@ class _NaturalLanguageSheetState extends State<_NaturalLanguageSheet> {
             TextField(
               controller: _controller,
               maxLines: 2,
+              onChanged: (_) {
+                if (_parsedResults.isNotEmpty) {
+                  setState(() => _parsedResults = []);
+                }
+              },
               decoration: InputDecoration(
                 hintText:
-                'Example: "Just bought a tray of eggs, and also got 1.5kg of rice"',
+                'Example: "Bought 2 cartons of milk & used 1 pack of coffee"',
                 hintStyle: const TextStyle(fontSize: 13),
                 filled: true,
                 fillColor: Colors.white,
@@ -123,53 +242,63 @@ class _NaturalLanguageSheetState extends State<_NaturalLanguageSheet> {
                 ),
               ),
             ),
-            const SizedBox(height: 10),
-
-            // contoh cepat
-            Wrap(
-              spacing: 8,
-              children: [
-                ActionChip(
-                  label: const Text(
-                    '+ buy 2 cartons of milk & 1 loaf of bread',
-                    style: TextStyle(fontSize: 11),
+            if (inventoryItems.isNotEmpty) ...[
+              const SizedBox(height: 10),
+              Wrap(
+                spacing: 8,
+                children: [
+                  ActionChip(
+                    label: Text(
+                      '+ Buy 2 ${inventoryItems.first.unit} ${inventoryItems.first.name}',
+                      style: const TextStyle(fontSize: 11),
+                    ),
+                    onPressed: () {
+                      _controller.text =
+                      'Buy 2 ${inventoryItems.first.unit} ${inventoryItems.first.name}';
+                      _parseText(inventoryItems);
+                    },
                   ),
-                  onPressed: () {
-                    _controller.text = 'Buy 2 cartons of milk & 1 loaf of bread';
-                    _simulateParse();
-                  },
-                ),
-                ActionChip(
-                  label: const Text(
-                    '- Use 500ml of cooking oil',
-                    style: TextStyle(fontSize: 11),
-                  ),
-                  onPressed: () {
-                    _controller.text = 'Use 500ml of cooking oil';
-                    _simulateParse();
-                  },
-                ),
-              ],
-            ),
+                  if (inventoryItems.any((i) => i.quantity > 0))
+                    Builder(
+                      builder: (_) {
+                        final available = inventoryItems
+                            .firstWhere((i) => i.quantity > 0);
+                        return ActionChip(
+                          label: Text(
+                            '- Use 1 ${available.unit} ${available.name}',
+                            style: const TextStyle(fontSize: 11),
+                          ),
+                          onPressed: () {
+                            _controller.text =
+                            'Use 1 ${available.unit} ${available.name}';
+                            _parseText(inventoryItems);
+                          },
+                        );
+                      },
+                    ),
+                ],
+              ),
+            ],
             const SizedBox(height: 14),
 
             if (_parsedResults.isEmpty)
               SizedBox(
                 width: double.infinity,
                 child: GradientButton(
-                  label: _isParsing ? 'Processing...' : 'Processing...',
+                  label: _isParsing ? 'Processing...' : 'Detect Stock Changes',
                   icon: Icons.bolt_rounded,
-                  onPressed: _isParsing ? null : _simulateParse,
+                  onPressed:
+                  _isParsing ? null : () => _parseText(inventoryItems),
                 ),
               )
             else ...[
               const Text(
-                'Confirmation stock changes:',
+                'Confirm stock changes:',
                 style: TextStyle(fontWeight: FontWeight.w700, fontSize: 13),
               ),
               const SizedBox(height: 8),
               ..._parsedResults.map((act) {
-                final isAddition = act.type == 'IN';
+                final isAddition = act.type == StockTransaction.typeIn;
                 final badgeColor =
                 isAddition ? AppColors.available : AppColors.outOfStock;
                 return Container(
@@ -202,13 +331,16 @@ class _NaturalLanguageSheetState extends State<_NaturalLanguageSheet> {
                       const SizedBox(width: 10),
                       Expanded(
                         child: Text(
-                          act.name,
+                          act.item.name,
                           style: const TextStyle(fontWeight: FontWeight.w700),
                         ),
                       ),
                       Text(
-                        '${act.qty} ${act.unit}',
-                        style: const TextStyle(fontWeight: FontWeight.w600),
+                        '${isAddition ? '+' : '-'}${StockService.formatQuantity(act.qty)} ${act.item.unit}',
+                        style: TextStyle(
+                          fontWeight: FontWeight.w700,
+                          color: badgeColor,
+                        ),
                       ),
                     ],
                   ),
@@ -218,16 +350,10 @@ class _NaturalLanguageSheetState extends State<_NaturalLanguageSheet> {
               SizedBox(
                 width: double.infinity,
                 child: GradientButton(
-                  label: 'Save to Inventory',
+                  label: _isSaving ? 'Saving...' : 'Save to Inventory',
                   icon: Icons.check_rounded,
-                  onPressed: () {
-                    Navigator.pop(context);
-                    ScaffoldMessenger.of(context).showSnackBar(
-                      const SnackBar(
-                        content: Text('Stock log successfully updated!'),
-                      ),
-                    );
-                  },
+                  onPressed:
+                  _isSaving ? null : () => _saveToInventory(context),
                 ),
               ),
             ],
@@ -239,15 +365,13 @@ class _NaturalLanguageSheetState extends State<_NaturalLanguageSheet> {
 }
 
 class _ParsedAction {
-  final String type; // 'IN' atau 'OUT'
-  final String name;
+  final Item item;
+  final String type; // StockTransaction.typeIn atau StockTransaction.typeOut
   final double qty;
-  final String unit;
 
   _ParsedAction({
+    required this.item,
     required this.type,
-    required this.name,
     required this.qty,
-    required this.unit,
   });
 }
