@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 import 'package:provider/provider.dart';
 
 import '../models/item.dart';
+import '../models/stock_batch.dart';
 import '../providers/inventory_provider.dart';
 import '../services/stock_service.dart';
 import '../theme/app_theme.dart';
@@ -10,12 +11,17 @@ import 'gradient_widgets.dart';
 import 'item_card.dart';
 import 'stock_adjustment_sheet.dart';
 
+<<<<<<< HEAD
 /// Bagian "Needs Attention": barang Low Stock, Out of Stock, dan hampir kedaluwarsa.
+=======
+/// Bagian "Needs Attention": barang Low Stock, Out of Stock, dan Expiring/Expired.
+>>>>>>> 315117f8b5d8edfa99e119e6ce0941fa3e2c1bf6
 class LowStockSection extends StatelessWidget {
   const LowStockSection({super.key});
 
   @override
   Widget build(BuildContext context) {
+<<<<<<< HEAD
     final allItems = context.watch<InventoryProvider>().items;
     final now = DateTime.now();
 
@@ -62,10 +68,87 @@ class LowStockSection extends StatelessWidget {
                 child: _LowStockRow(
                   item: attentionItems[i],
                   expiryDate: attentionItems[i].nearestExpiryDate,
+=======
+    final provider = context.watch<InventoryProvider>();
+    final stockAlertItems = provider.needsAttention;
+
+    return FutureBuilder<List<StockBatch>>(
+      future: provider.getExpiringBatches(withinDays: 3),
+      builder: (context, snapshot) {
+        final expiringBatches = snapshot.data ?? [];
+
+        // Petakan tanggal expired paling awal (FEFO) per itemId
+        final Map<int, DateTime> earliestExpiryByItem = {};
+        for (final batch in expiringBatches) {
+          final exp = batch.expiryDate;
+          if (exp == null) continue;
+          final existing = earliestExpiryByItem[batch.itemId];
+          if (existing == null || exp.isBefore(existing)) {
+            earliestExpiryByItem[batch.itemId] = exp;
+          }
+        }
+
+        // Gabungkan item dengan alert stok + item yang punya batch expiring/expired
+        final Map<int, ({Item item, DateTime? expiryDate})> combined = {};
+
+        for (final item in stockAlertItems) {
+          if (item.id == null) continue;
+          combined[item.id!] = (
+          item: item,
+          expiryDate: earliestExpiryByItem[item.id!],
+          );
+        }
+
+        for (final entry in earliestExpiryByItem.entries) {
+          if (combined.containsKey(entry.key)) continue;
+          final itemMatch =
+              provider.items.where((i) => i.id == entry.key).firstOrNull;
+          if (itemMatch != null) {
+            combined[entry.key] = (
+            item: itemMatch,
+            expiryDate: entry.value,
+            );
+          }
+        }
+
+        final attentionList = combined.values.toList();
+
+        return Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            const SectionTitle('Needs Attention'),
+            const SizedBox(height: 12),
+            if (attentionList.isEmpty)
+              Container(
+                width: double.infinity,
+                padding: const EdgeInsets.all(16),
+                decoration: AppTheme.cardDecoration(),
+                child: const Row(
+                  children: [
+                    Icon(Icons.celebration_rounded, color: AppColors.available),
+                    SizedBox(width: 12),
+                    Expanded(
+                      child: Text('All stocked up. Nothing needs attention.'),
+                    ),
+                  ],
                 ),
-              ),
-            ),
-      ],
+              )
+            else
+              for (var i = 0; i < attentionList.length; i++)
+                FadeSlideIn(
+                  index: i,
+                  child: Padding(
+                    padding: const EdgeInsets.only(bottom: 10),
+                    child: _AttentionTile(
+                      item: attentionList[i].item,
+                      expiryDate: attentionList[i].expiryDate,
+                    ),
+                  ),
+>>>>>>> 315117f8b5d8edfa99e119e6ce0941fa3e2c1bf6
+                ),
+          ],
+        );
+      },
     );
   }
 }
@@ -74,10 +157,22 @@ class _LowStockRow extends StatelessWidget {
   final Item item;
   final DateTime? expiryDate;
 
+<<<<<<< HEAD
   const _LowStockRow({
     required this.item,
     this.expiryDate,
   });
+=======
+  const _AttentionTile({required this.item, this.expiryDate});
+
+  int? _daysUntilExpiry() {
+    if (expiryDate == null) return null;
+    final now = DateTime.now();
+    final today = DateTime(now.year, now.month, now.day);
+    final exp = DateTime(expiryDate!.year, expiryDate!.month, expiryDate!.day);
+    return exp.difference(today).inDays;
+  }
+>>>>>>> 315117f8b5d8edfa99e119e6ce0941fa3e2c1bf6
 
   @override
   Widget build(BuildContext context) {

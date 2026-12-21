@@ -109,6 +109,7 @@ class InventoryProvider extends ChangeNotifier {
     _isLoading = true;
     notifyListeners();
     try {
+<<<<<<< HEAD
       final savedUrl = await _db.getSetting(_backendUrlKey);
       if (savedUrl != null && savedUrl.trim().isNotEmpty) {
         _backendUrl = AiApiService.normalizeBaseUrl(savedUrl);
@@ -116,6 +117,10 @@ class InventoryProvider extends ChangeNotifier {
       _categories = await _db.getCategories();
       await _reload();
       unawaited(refreshRestockSuggestions());
+=======
+      _categories = await _db.getCategories();
+      await _reload();
+>>>>>>> 315117f8b5d8edfa99e119e6ce0941fa3e2c1bf6
     } catch (e, st) {
       debugPrint('Failed to load database: $e\n$st');
     } finally {
@@ -341,6 +346,7 @@ class InventoryProvider extends ChangeNotifier {
     ShoppingItem item,
     double quantity, {
     DateTime? expiryDate,
+<<<<<<< HEAD
     bool syncToInventory = true,
   }) async {
     final defaultCat = resolveCategory(null);
@@ -351,10 +357,15 @@ class InventoryProvider extends ChangeNotifier {
       syncToInventory: syncToInventory,
       defaultCategoryId: defaultCat.id,
     );
+=======
+  }) async {
+    await _db.purchaseShoppingItem(item, quantity, expiryDate: expiryDate);
+>>>>>>> 315117f8b5d8edfa99e119e6ce0941fa3e2c1bf6
     await _reload();
     unawaited(refreshRestockSuggestions());
   }
 
+<<<<<<< HEAD
   // ------------------------------------------------------- AI Feature 1: OCR
 
   Future<ScannedReceiptResult> scanReceiptImage(String imagePath) =>
@@ -364,6 +375,9 @@ class InventoryProvider extends ChangeNotifier {
         inventory: _items,
         categories: _categories,
       );
+=======
+  // ----------------------------------------------------------------- Receipts
+>>>>>>> 315117f8b5d8edfa99e119e6ce0941fa3e2c1bf6
 
   Future<int> saveScannedReceipt({
     required Receipt receipt,
@@ -376,6 +390,7 @@ class InventoryProvider extends ChangeNotifier {
       expiryDates: expiryDates,
     );
     await _reload();
+<<<<<<< HEAD
     unawaited(refreshRestockSuggestions());
     return receiptId;
   }
@@ -733,4 +748,8 @@ class InventoryProvider extends ChangeNotifier {
     await _reload();
     return true;
   }
+=======
+    return receiptId;
+  }
+>>>>>>> 315117f8b5d8edfa99e119e6ce0941fa3e2c1bf6
 }

@@ -1,7 +1,10 @@
 import 'package:flutter/material.dart';
 import 'package:provider/provider.dart';
 
+<<<<<<< HEAD
 import '../models/ai_models.dart';
+=======
+>>>>>>> 315117f8b5d8edfa99e119e6ce0941fa3e2c1bf6
 import '../models/item.dart';
 import '../models/stock_transaction.dart';
 import '../providers/inventory_provider.dart';
@@ -30,11 +33,19 @@ class _LogUsageSheet extends StatefulWidget {
 class _LogUsageSheetState extends State<_LogUsageSheet> {
   // 0 = choose items manually, 1 = AI Quick Text
   int _selectedMode = 0;
+  bool _isSaving = false;
 
+<<<<<<< HEAD
   // Mode 0 state
   final Map<int, double> _usageAmounts = {};
 
   // Mode 1 state
+=======
+  // state untuk mode 0 (pilih barang cepat)
+  final Map<int, double> _usageAmounts = {};
+
+  // state untuk mode 1 (AI Quick Text)
+>>>>>>> 315117f8b5d8edfa99e119e6ce0941fa3e2c1bf6
   final _textController = TextEditingController();
   bool _isParsing = false;
   bool _isSaving = false;
@@ -47,6 +58,7 @@ class _LogUsageSheetState extends State<_LogUsageSheet> {
     super.dispose();
   }
 
+<<<<<<< HEAD
   Future<void> _analyzeUsageWithAi() async {
     final text = _textController.text.trim();
     if (text.isEmpty) return;
@@ -145,13 +157,159 @@ class _LogUsageSheetState extends State<_LogUsageSheet> {
         _isSaving = false;
         _errorMessage = 'Failed to save usage: $e';
       });
+=======
+  /// Mencocokkan teks pengguna dengan item yang tersedia di database
+  Future<void> _parseUsageText(List<Item> availableItems) async {
+    final input = _textController.text.trim();
+    if (input.isEmpty) return;
+
+    setState(() {
+      _isParsing = true;
+      _aiParsedItems = [];
+    });
+
+    await Future.delayed(const Duration(milliseconds: 400));
+    if (!mounted) return;
+
+    final lowerInput = input.toLowerCase();
+    final List<_UsagePreviewItem> matched = [];
+
+    for (final item in availableItems) {
+      if (item.id == null || item.quantity <= 0) continue;
+      final itemNameLower = item.name.toLowerCase();
+      final firstWord = itemNameLower.split(' ').first;
+
+      if (lowerInput.contains(itemNameLower) ||
+          (firstWord.length >= 3 && lowerInput.contains(firstWord))) {
+        // Cari angka tepat sebelum nama barang (misal: "3 telur" atau "200ml minyak")
+        final regex = RegExp(
+          r'(\d+(?:[.,]\d+)?)\s*(?:ml|gr|g|kg|l|liter|pcs|pouch|pack|box|carton|item|butir|bungkus)?\s*(?:of\s+)?' +
+              RegExp.escape(firstWord),
+        );
+        final match = regex.firstMatch(lowerInput);
+        double parsedQty = 1.0;
+
+        if (match != null) {
+          final rawNum = double.tryParse(match.group(1)!.replaceAll(',', '.'));
+          if (rawNum != null && rawNum > 0) {
+            // Konversi sederhana ml/gr ke liter/kg jika unit item di database liter/kg
+            final fullMatch = match.group(0)!;
+            if ((item.unit.toLowerCase() == 'liter' ||
+                item.unit.toLowerCase() == 'l' ||
+                item.unit.toLowerCase() == 'kg') &&
+                (fullMatch.contains('ml') || fullMatch.contains('gr'))) {
+              parsedQty = rawNum / 1000;
+            } else {
+              parsedQty = rawNum;
+            }
+          }
+        }
+
+        final cappedQty = parsedQty.clamp(0.01, item.quantity);
+        matched.add(
+          _UsagePreviewItem(
+            item: item,
+            usedQty: double.parse(cappedQty.toStringAsFixed(3)),
+          ),
+        );
+      }
+>>>>>>> 315117f8b5d8edfa99e119e6ce0941fa3e2c1bf6
     }
+
+    setState(() {
+      _isParsing = false;
+      _aiParsedItems = matched;
+    });
+
+    if (matched.isEmpty && mounted) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(
+          content: Text(
+            'No matching items found in your Inventory. Try mentioning the item name.',
+          ),
+        ),
+      );
+    }
+  }
+
+  /// Simpan pemakaian Mode 0 ke SQLite via InventoryProvider
+  Future<void> _submitManualUsage(
+      BuildContext context,
+      List<Item> availableItems,
+      ) async {
+    final provider = context.read<InventoryProvider>();
+    final messenger = ScaffoldMessenger.of(context);
+
+    final selectedEntries =
+    _usageAmounts.entries.where((e) => e.value > 0).toList();
+    if (selectedEntries.isEmpty) return;
+
+    setState(() => _isSaving = true);
+    int recordedCount = 0;
+
+    for (final entry in selectedEntries) {
+      final item = availableItems.where((i) => i.id == entry.key).firstOrNull;
+      if (item == null) continue;
+
+      final err = await provider.adjustStock(
+        item: item,
+        type: StockTransaction.typeOut,
+        change: entry.value,
+        note: 'Daily usage log',
+      );
+      if (err == null) recordedCount++;
+    }
+
+    if (!mounted) return;
+    setState(() => _isSaving = false);
+    Navigator.pop(context);
+    messenger.showSnackBar(
+      SnackBar(
+        content: Text('Recorded usage for $recordedCount item(s)!'),
+      ),
+    );
+  }
+
+  /// Simpan pemakaian Mode 1 (AI Quick Text) ke SQLite via InventoryProvider
+  Future<void> _submitAiUsage(BuildContext context) async {
+    if (_aiParsedItems.isEmpty) return;
+    final provider = context.read<InventoryProvider>();
+    final messenger = ScaffoldMessenger.of(context);
+
+    setState(() => _isSaving = true);
+    int recordedCount = 0;
+
+    for (final parsed in _aiParsedItems) {
+      final err = await provider.adjustStock(
+        item: parsed.item,
+        type: 'out',
+        change: parsed.usedQty,
+        note: 'AI Quick Text: ${_textController.text.trim()}',
+      );
+      if (err == null) recordedCount++;
+    }
+
+    if (!mounted) return;
+    setState(() => _isSaving = false);
+    Navigator.pop(context);
+    messenger.showSnackBar(
+      SnackBar(
+        content: Text('Recorded usage for $recordedCount item(s)!'),
+      ),
+    );
   }
 
   @override
   Widget build(BuildContext context) {
+<<<<<<< HEAD
     final provider = context.watch<InventoryProvider>();
     final items = provider.items.where((i) => i.quantity > 0).toList();
+=======
+    final allItems = context.watch<InventoryProvider>().items;
+    final availableItems =
+    allItems.where((item) => item.id != null && item.quantity > 0).toList();
+
+>>>>>>> 315117f8b5d8edfa99e119e6ce0941fa3e2c1bf6
     final totalSelectedManual =
         _usageAmounts.values.where((v) => v > 0).length;
     final selectedAiCount = _aiParsedItems.where((u) => u.selected).length;
@@ -252,14 +410,23 @@ class _LogUsageSheetState extends State<_LogUsageSheet> {
 
             // MODE 0: MANUAL ITEM PICKER
             if (_selectedMode == 0) ...[
+<<<<<<< HEAD
               if (items.isEmpty)
+=======
+              if (availableItems.isEmpty)
+>>>>>>> 315117f8b5d8edfa99e119e6ce0941fa3e2c1bf6
                 Container(
                   width: double.infinity,
                   padding: const EdgeInsets.all(16),
                   decoration: AppTheme.cardDecoration(),
                   child: const Text(
+<<<<<<< HEAD
                     'No available items in inventory yet. Add stock first.',
                     style: TextStyle(fontSize: 13),
+=======
+                    'No available stock in Inventory to log usage.',
+                    style: TextStyle(fontSize: 13, color: Colors.black54),
+>>>>>>> 315117f8b5d8edfa99e119e6ce0941fa3e2c1bf6
                   ),
                 )
               else
@@ -267,10 +434,17 @@ class _LogUsageSheetState extends State<_LogUsageSheet> {
                   constraints: const BoxConstraints(maxHeight: 280),
                   child: ListView.separated(
                     shrinkWrap: true,
+<<<<<<< HEAD
                     itemCount: items.length,
                     separatorBuilder: (_, __) => const SizedBox(height: 8),
                     itemBuilder: (context, index) {
                       final item = items[index];
+=======
+                    itemCount: availableItems.length,
+                    separatorBuilder: (_, __) => const SizedBox(height: 8),
+                    itemBuilder: (context, index) {
+                      final item = availableItems[index];
+>>>>>>> 315117f8b5d8edfa99e119e6ce0941fa3e2c1bf6
                       final id = item.id!;
                       final used = _usageAmounts[id] ?? 0.0;
 
@@ -305,15 +479,26 @@ class _LogUsageSheetState extends State<_LogUsageSheet> {
                                 ],
                               ),
                             ),
+<<<<<<< HEAD
+=======
+                            // stepper pemakaian
+>>>>>>> 315117f8b5d8edfa99e119e6ce0941fa3e2c1bf6
                             Row(
                               mainAxisSize: MainAxisSize.min,
                               children: [
                                 InkWell(
                                   onTap: used > 0
                                       ? () => setState(() {
+<<<<<<< HEAD
                                             _usageAmounts[id] = (used - 1)
                                                 .clamp(0, item.quantity);
                                           })
+=======
+                                    final next = used - 1;
+                                    _usageAmounts[id] =
+                                    next < 0 ? 0 : next;
+                                  })
+>>>>>>> 315117f8b5d8edfa99e119e6ce0941fa3e2c1bf6
                                       : null,
                                   child: Container(
                                     padding: const EdgeInsets.all(6),
@@ -351,9 +536,20 @@ class _LogUsageSheetState extends State<_LogUsageSheet> {
                                 InkWell(
                                   onTap: used < item.quantity
                                       ? () => setState(() {
+<<<<<<< HEAD
                                             _usageAmounts[id] = (used + 1)
                                                 .clamp(0, item.quantity);
                                           })
+=======
+                                    final step =
+                                    (item.quantity - used) < 1
+                                        ? (item.quantity - used)
+                                        : 1.0;
+                                    _usageAmounts[id] = double.parse(
+                                      (used + step).toStringAsFixed(3),
+                                    );
+                                  })
+>>>>>>> 315117f8b5d8edfa99e119e6ce0941fa3e2c1bf6
                                       : null,
                                   child: Container(
                                     padding: const EdgeInsets.all(6),
@@ -383,12 +579,21 @@ class _LogUsageSheetState extends State<_LogUsageSheet> {
                   label: _isSaving
                       ? 'Saving...'
                       : (totalSelectedManual > 0
+<<<<<<< HEAD
                           ? 'Record usage ($totalSelectedManual item)'
                           : 'Select items used'),
                   icon: Icons.check_rounded,
                   onPressed: totalSelectedManual == 0 || _isSaving
                       ? null
                       : () => _saveManualUsage(items),
+=======
+                      ? 'Record Usage ($totalSelectedManual item)'
+                      : 'Select the amount used'),
+                  icon: Icons.check_rounded,
+                  onPressed: (totalSelectedManual == 0 || _isSaving)
+                      ? null
+                      : () => _submitManualUsage(context, availableItems),
+>>>>>>> 315117f8b5d8edfa99e119e6ce0941fa3e2c1bf6
                 ),
               ),
             ]
@@ -399,11 +604,16 @@ class _LogUsageSheetState extends State<_LogUsageSheet> {
                 controller: _textController,
                 maxLines: 2,
                 onChanged: (_) {
+<<<<<<< HEAD
                   if (_aiParsedItems.isNotEmpty || _errorMessage != null) {
                     setState(() {
                       _aiParsedItems = [];
                       _errorMessage = null;
                     });
+=======
+                  if (_aiParsedItems.isNotEmpty) {
+                    setState(() => _aiParsedItems = []);
+>>>>>>> 315117f8b5d8edfa99e119e6ce0941fa3e2c1bf6
                   }
                 },
                 decoration: InputDecoration(
@@ -418,6 +628,7 @@ class _LogUsageSheetState extends State<_LogUsageSheet> {
                   ),
                 ),
               ),
+<<<<<<< HEAD
               const SizedBox(height: 8),
               Wrap(
                 spacing: 8,
@@ -451,6 +662,28 @@ class _LogUsageSheetState extends State<_LogUsageSheet> {
                   ),
                 ],
               ),
+=======
+              if (availableItems.isNotEmpty) ...[
+                const SizedBox(height: 8),
+                Wrap(
+                  spacing: 8,
+                  children: [
+                    for (final sample in availableItems.take(2))
+                      ActionChip(
+                        label: Text(
+                          'Used 1 ${sample.unit} ${sample.name}',
+                          style: const TextStyle(fontSize: 11),
+                        ),
+                        onPressed: () {
+                          _textController.text =
+                          'Used 1 ${sample.unit} ${sample.name}';
+                          _parseUsageText(availableItems);
+                        },
+                      ),
+                  ],
+                ),
+              ],
+>>>>>>> 315117f8b5d8edfa99e119e6ce0941fa3e2c1bf6
               const SizedBox(height: 14),
 
               if (_errorMessage != null) ...[
@@ -495,7 +728,13 @@ class _LogUsageSheetState extends State<_LogUsageSheet> {
                   child: GradientButton(
                     label: _isParsing ? 'Analyzing...' : 'Detect Usage with AI',
                     icon: Icons.auto_awesome_rounded,
+<<<<<<< HEAD
                     onPressed: _isParsing ? null : _analyzeUsageWithAi,
+=======
+                    onPressed: _isParsing
+                        ? null
+                        : () => _parseUsageText(availableItems),
+>>>>>>> 315117f8b5d8edfa99e119e6ce0941fa3e2c1bf6
                   ),
                 )
               else ...[
@@ -600,20 +839,46 @@ class _LogUsageSheetState extends State<_LogUsageSheet> {
                             const SizedBox(width: 6),
                           ],
                         ),
+<<<<<<< HEAD
                       );
                     },
+=======
+                        const SizedBox(width: 10),
+                        Expanded(
+                          child: Text(
+                            u.item.name,
+                            style: const TextStyle(fontWeight: FontWeight.w700),
+                          ),
+                        ),
+                        Text(
+                          '-${StockService.formatQuantity(u.usedQty)} ${u.item.unit}',
+                          style: const TextStyle(
+                            fontWeight: FontWeight.w700,
+                            color: AppColors.outOfStock,
+                          ),
+                        ),
+                      ],
+                    ),
+>>>>>>> 315117f8b5d8edfa99e119e6ce0941fa3e2c1bf6
                   ),
                 ),
                 const SizedBox(height: 10),
                 SizedBox(
                   width: double.infinity,
                   child: GradientButton(
+<<<<<<< HEAD
                     label: _isSaving
                         ? 'Saving...'
                         : 'Confirm ($selectedAiCount)',
                     icon: Icons.check_rounded,
                     onPressed:
                         selectedAiCount == 0 || _isSaving ? null : _saveAiUsage,
+=======
+                    label: _isSaving ? 'Saving...' : 'Confirm',
+                    icon: Icons.check_rounded,
+                    onPressed:
+                    _isSaving ? null : () => _submitAiUsage(context),
+>>>>>>> 315117f8b5d8edfa99e119e6ce0941fa3e2c1bf6
                   ),
                 ),
               ],
@@ -683,3 +948,16 @@ class _ModeTabButton extends StatelessWidget {
     );
   }
 }
+<<<<<<< HEAD
+=======
+
+class _UsagePreviewItem {
+  final Item item;
+  final double usedQty;
+
+  _UsagePreviewItem({
+    required this.item,
+    required this.usedQty,
+  });
+}
+>>>>>>> 315117f8b5d8edfa99e119e6ce0941fa3e2c1bf6

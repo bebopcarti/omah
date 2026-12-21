@@ -1,13 +1,19 @@
 import 'package:flutter/material.dart';
 import 'package:provider/provider.dart';
 
+<<<<<<< HEAD
 import '../models/ai_models.dart';
+=======
+import '../models/item.dart';
+>>>>>>> 315117f8b5d8edfa99e119e6ce0941fa3e2c1bf6
 import '../models/shopping_item.dart';
+import '../models/stock_transaction.dart';
 import '../providers/inventory_provider.dart';
 import '../services/stock_service.dart';
 import '../theme/app_theme.dart';
 import '../widgets/gradient_widgets.dart';
 
+<<<<<<< HEAD
 /// Shopping — Shopping List + AI Suggested Restock.
 class ShoppingScreen extends StatefulWidget {
   const ShoppingScreen({super.key});
@@ -18,11 +24,23 @@ class ShoppingScreen extends StatefulWidget {
 
 class _ShoppingScreenState extends State<ShoppingScreen> {
   @override
+=======
+/// Shopping — Shopping List.
+class ShoppingScreen extends StatelessWidget {
+  const ShoppingScreen({super.key});
+
+  @override
+>>>>>>> 315117f8b5d8edfa99e119e6ce0941fa3e2c1bf6
   Widget build(BuildContext context) {
     final provider = context.watch<InventoryProvider>();
     final pending = provider.pendingShopping;
     final purchased = provider.purchasedShopping;
     final suggestions = provider.restockSuggestions;
+
+    // Ambil rekomendasi restock dari item Needs Attention yang belum masuk Shopping List
+    final suggestions = provider.needsAttention
+        .where((item) => !provider.isInShoppingList(item.id))
+        .toList();
 
     return Scaffold(
       backgroundColor: Colors.transparent,
@@ -47,7 +65,12 @@ class _ShoppingScreenState extends State<ShoppingScreen> {
             ),
             const SizedBox(height: 20),
 
+<<<<<<< HEAD
             // AI Suggested Restock
+=======
+          // Bagian Suggested Restock (langsung dari database via InventoryProvider)
+          if (suggestions.isNotEmpty) ...[
+>>>>>>> 315117f8b5d8edfa99e119e6ce0941fa3e2c1bf6
             Row(
               children: [
                 const Icon(
@@ -58,6 +81,7 @@ class _ShoppingScreenState extends State<ShoppingScreen> {
                 const SizedBox(width: 6),
                 const SectionTitle('Suggested Restock'),
                 const Spacer(),
+<<<<<<< HEAD
                 if (provider.isLoadingSuggestions)
                   const SizedBox(
                     width: 16,
@@ -72,6 +96,14 @@ class _ShoppingScreenState extends State<ShoppingScreen> {
                       fontWeight: FontWeight.w600,
                       color: AppColors.text.withAlpha(140),
                     ),
+=======
+                Text(
+                  '${suggestions.length} items',
+                  style: TextStyle(
+                    fontSize: 12,
+                    fontWeight: FontWeight.w600,
+                    color: AppColors.text.withAlpha(140),
+>>>>>>> 315117f8b5d8edfa99e119e6ce0941fa3e2c1bf6
                   ),
                   IconButton(
                     tooltip: 'Refresh AI suggestions',
@@ -87,6 +119,7 @@ class _ShoppingScreenState extends State<ShoppingScreen> {
               ],
             ),
             const SizedBox(height: 10),
+<<<<<<< HEAD
             if (suggestions.isNotEmpty) ...[
               SizedBox(
                 height: 122,
@@ -115,6 +148,66 @@ class _ShoppingScreenState extends State<ShoppingScreen> {
                       },
                     );
                   },
+=======
+            SizedBox(
+              height: 118,
+              child: ListView.separated(
+                scrollDirection: Axis.horizontal,
+                itemCount: suggestions.length,
+                separatorBuilder: (_, __) => const SizedBox(width: 10),
+                itemBuilder: (context, index) {
+                  final item = suggestions[index];
+                  return _SuggestedRestockCard(
+                    item: item,
+                    onAdd: () async {
+                      final added = await provider.addToShoppingList(item);
+                      if (context.mounted && added) {
+                        ScaffoldMessenger.of(context).showSnackBar(
+                          SnackBar(
+                            content: Text('${item.name} added to To Buy'),
+                          ),
+                        );
+                      }
+                    },
+                  );
+                },
+              ),
+            ),
+            const SizedBox(height: 22),
+          ],
+
+          // Bagian To Buy
+          const Align(
+            alignment: Alignment.centerLeft,
+            child: SectionTitle('To Buy'),
+          ),
+          const SizedBox(height: 10),
+          if (pending.isEmpty)
+            Container(
+              width: double.infinity,
+              padding: const EdgeInsets.all(16),
+              decoration: AppTheme.cardDecoration(),
+              child: const Text(
+                'Nothing to buy. Add items from Inventory or tap "Add".',
+              ),
+            )
+          else
+            for (final s in pending)
+              Padding(
+                padding: const EdgeInsets.only(bottom: 8),
+                child: _ShoppingTile(item: s),
+              ),
+
+          // Bagian Purchased
+          if (purchased.isNotEmpty) ...[
+            const SizedBox(height: 20),
+            Row(
+              mainAxisAlignment: MainAxisAlignment.spaceBetween,
+              children: [
+                const Text(
+                  'Purchased',
+                  style: TextStyle(fontSize: 18, fontWeight: FontWeight.w700),
+>>>>>>> 315117f8b5d8edfa99e119e6ce0941fa3e2c1bf6
                 ),
               ),
               const SizedBox(height: 22),
@@ -281,19 +374,42 @@ class _ShoppingScreenState extends State<ShoppingScreen> {
 }
 
 class _SuggestedRestockCard extends StatelessWidget {
+<<<<<<< HEAD
   final RestockSuggestion suggestion;
+=======
+  final Item item;
+>>>>>>> 315117f8b5d8edfa99e119e6ce0941fa3e2c1bf6
   final VoidCallback onAdd;
 
   const _SuggestedRestockCard({
-    required this.suggestion,
+    required this.item,
     required this.onAdd,
   });
 
+  String _buildReason() {
+    if (item.status == StockService.outOfStock) {
+      return 'Out of stock';
+    }
+    if (item.status == StockService.lowStock) {
+      return 'Low stock • ${StockService.formatQuantity(item.quantity)} ${item.unit} left';
+    }
+    return 'Expiring soon • restock fresh';
+  }
+
+  double _suggestedQuantity() {
+    final diff = item.minimumStock - item.quantity;
+    return diff > 0 ? diff : 1.0;
+  }
+
   @override
   Widget build(BuildContext context) {
+<<<<<<< HEAD
     final reasonColor = suggestion.priority == 'high'
         ? AppColors.outOfStock
         : AppColors.lowStock;
+=======
+    final isOut = item.status == StockService.outOfStock;
+>>>>>>> 315117f8b5d8edfa99e119e6ce0941fa3e2c1bf6
 
     return Container(
       width: 220,
@@ -307,7 +423,7 @@ class _SuggestedRestockCard extends StatelessWidget {
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
               Text(
-                suggestion.name,
+                item.name,
                 maxLines: 1,
                 overflow: TextOverflow.ellipsis,
                 style: const TextStyle(
@@ -317,12 +433,21 @@ class _SuggestedRestockCard extends StatelessWidget {
               ),
               const SizedBox(height: 3),
               Text(
+<<<<<<< HEAD
                 suggestion.reason,
                 maxLines: 2,
                 overflow: TextOverflow.ellipsis,
                 style: TextStyle(
                   fontSize: 11,
                   color: reasonColor,
+=======
+                _buildReason(),
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: TextStyle(
+                  fontSize: 11,
+                  color: isOut ? AppColors.outOfStock : AppColors.lowStock,
+>>>>>>> 315117f8b5d8edfa99e119e6ce0941fa3e2c1bf6
                   fontWeight: FontWeight.w600,
                 ),
               ),
@@ -332,7 +457,11 @@ class _SuggestedRestockCard extends StatelessWidget {
             mainAxisAlignment: MainAxisAlignment.spaceBetween,
             children: [
               Text(
+<<<<<<< HEAD
                 '${StockService.formatQuantity(suggestion.suggestedQuantity)} ${suggestion.unit}',
+=======
+                '${StockService.formatQuantity(_suggestedQuantity())} ${item.unit}',
+>>>>>>> 315117f8b5d8edfa99e119e6ce0941fa3e2c1bf6
                 style: TextStyle(
                   fontSize: 12,
                   fontWeight: FontWeight.w700,
@@ -380,17 +509,36 @@ class _SuggestedRestockCard extends StatelessWidget {
   }
 }
 
+<<<<<<< HEAD
 typedef _PurchaseResult = ({
   double quantity,
   DateTime? expiryDate,
   bool syncToInventory,
 });
+=======
+class _PurchaseResult {
+  final double qty;
+  final DateTime? expiryDate;
+  final bool syncToInventory;
+
+  const _PurchaseResult({
+    required this.qty,
+    required this.expiryDate,
+    required this.syncToInventory,
+  });
+}
+>>>>>>> 315117f8b5d8edfa99e119e6ce0941fa3e2c1bf6
 
 class _ShoppingTile extends StatelessWidget {
   final ShoppingItem item;
 
   const _ShoppingTile({required this.item});
 
+<<<<<<< HEAD
+=======
+  /// Buka bottom sheet purchase confirmation & sinkronkan ke Inventory + Batch
+  /// Buka bottom sheet purchase confirmation & sinkronkan ke Inventory + Batch
+>>>>>>> 315117f8b5d8edfa99e119e6ce0941fa3e2c1bf6
   Future<void> _openPurchaseConfirmation(BuildContext context) async {
     final provider = context.read<InventoryProvider>();
     final messenger = ScaffoldMessenger.of(context);
@@ -402,6 +550,7 @@ class _ShoppingTile extends StatelessWidget {
       builder: (_) => _PurchaseConfirmationSheet(item: item),
     );
 
+<<<<<<< HEAD
     if (result != null) {
       await provider.purchaseShoppingItem(
         item,
@@ -412,7 +561,61 @@ class _ShoppingTile extends StatelessWidget {
       messenger.showSnackBar(
         SnackBar(content: Text('${item.name} marked as purchased')),
       );
+=======
+    if (result == null) return;
+
+    // 1. Tandai purchased di Shopping List
+    await provider.purchaseShoppingItem(item, result.qty);
+
+    // 2. Jika Sync to Home Inventory aktif, tambahkan stok + batch expiry ke SQLite
+    if (result.syncToInventory) {
+      Item? targetItem;
+      if (item.itemId != null) {
+        targetItem =
+            provider.items.where((i) => i.id == item.itemId).firstOrNull;
+      }
+      targetItem ??= provider.items
+          .where(
+            (i) => i.name.trim().toLowerCase() == item.name.trim().toLowerCase(),
+      )
+          .firstOrNull;
+
+      if (targetItem != null && targetItem.id != null) {
+        await provider.adjustStock(
+          item: targetItem,
+          type: StockTransaction.typeIn,
+          change: result.qty,
+          expiryDate: result.expiryDate,
+          source: StockTransaction.sourceShopping,
+          note: 'Purchased from Shopping List',
+        );
+      } else {
+        // Item custom yang belum ada di Inventory -> buat item baru
+        final defaultCategory =
+        provider.categories.isNotEmpty ? provider.categories.first : null;
+        if (defaultCategory?.id != null) {
+          await provider.addItem(
+            name: item.name,
+            categoryId: defaultCategory!.id!,
+            quantity: result.qty,
+            unit: item.unit,
+            minimumStock: 1,
+            expiryDate: result.expiryDate,
+          );
+        }
+      }
+>>>>>>> 315117f8b5d8edfa99e119e6ce0941fa3e2c1bf6
     }
+
+    messenger.showSnackBar(
+      SnackBar(
+        content: Text(
+          result.syncToInventory
+              ? '${item.name} purchased & added to Inventory'
+              : '${item.name} marked as purchased',
+        ),
+      ),
+    );
   }
 
   @override
@@ -545,6 +748,11 @@ class _PurchaseConfirmationSheetState
               ),
             ),
             const SizedBox(height: 18),
+<<<<<<< HEAD
+=======
+
+            // Konfirmasi pembelian
+>>>>>>> 315117f8b5d8edfa99e119e6ce0941fa3e2c1bf6
             Row(
               children: [
                 Container(
@@ -584,6 +792,11 @@ class _PurchaseConfirmationSheetState
               ],
             ),
             const SizedBox(height: 20),
+<<<<<<< HEAD
+=======
+
+            // Input jumlah aktual dibeli + (- / +)
+>>>>>>> 315117f8b5d8edfa99e119e6ce0941fa3e2c1bf6
             const Text(
               'Actual Quantity Bought',
               style: TextStyle(fontSize: 13, fontWeight: FontWeight.w700),
@@ -634,6 +847,11 @@ class _PurchaseConfirmationSheetState
               ],
             ),
             const SizedBox(height: 16),
+<<<<<<< HEAD
+=======
+
+            // Pilihan tanggal kedaluwarsa (Batch Expiry)
+>>>>>>> 315117f8b5d8edfa99e119e6ce0941fa3e2c1bf6
             Container(
               decoration: AppTheme.cardDecoration(),
               child: ListTile(
@@ -661,6 +879,11 @@ class _PurchaseConfirmationSheetState
               ),
             ),
             const SizedBox(height: 10),
+<<<<<<< HEAD
+=======
+
+            // Switch sinkronisasi ke Inventory
+>>>>>>> 315117f8b5d8edfa99e119e6ce0941fa3e2c1bf6
             Container(
               decoration: AppTheme.cardDecoration(),
               child: SwitchListTile(
@@ -679,6 +902,11 @@ class _PurchaseConfirmationSheetState
               ),
             ),
             const SizedBox(height: 20),
+<<<<<<< HEAD
+=======
+
+            // Konfirmasi
+>>>>>>> 315117f8b5d8edfa99e119e6ce0941fa3e2c1bf6
             SizedBox(
               width: double.infinity,
               child: GradientButton(
@@ -690,11 +918,22 @@ class _PurchaseConfirmationSheetState
                     setState(() => _error = 'Enter a quantity greater than 0');
                     return;
                   }
+<<<<<<< HEAD
                   Navigator.pop<_PurchaseResult>(context, (
                     quantity: q,
                     expiryDate: _expiryDate,
                     syncToInventory: _addToInventory,
                   ));
+=======
+                  Navigator.pop(
+                    context,
+                    _PurchaseResult(
+                      qty: q,
+                      expiryDate: _expiryDate,
+                      syncToInventory: _addToInventory,
+                    ),
+                  );
+>>>>>>> 315117f8b5d8edfa99e119e6ce0941fa3e2c1bf6
                 },
               ),
             ),
@@ -703,4 +942,8 @@ class _PurchaseConfirmationSheetState
       ),
     );
   }
+<<<<<<< HEAD
 }
+=======
+}
+>>>>>>> 315117f8b5d8edfa99e119e6ce0941fa3e2c1bf6
