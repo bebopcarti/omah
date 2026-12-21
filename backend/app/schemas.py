@@ -153,6 +153,29 @@ class UsageParseResponse(BaseModel):
     ai_powered: bool = True
 
 
+# --------------------------------------------------------- 3b. Voice Logging
+class VoiceStockParseResponse(BaseModel):
+    transcript: str = ""
+    actions: list[ParsedStockActionSchema] = Field(default_factory=list)
+    ai_powered: bool = True
+
+
+class VoiceUsageParseResponse(BaseModel):
+    transcript: str = ""
+    items: list[ParsedUsageItemSchema] = Field(default_factory=list)
+    ai_powered: bool = True
+
+
+class GeminiVoiceStockSchema(BaseModel):
+    transcript: str = ""
+    actions: list[ParsedStockActionSchema] = Field(default_factory=list)
+
+
+class GeminiVoiceUsageSchema(BaseModel):
+    transcript: str = ""
+    items: list[ParsedUsageItemSchema] = Field(default_factory=list)
+
+
 # ------------------------------------------------------- 4. Suggested Restock
 class RestockSuggestRequest(BaseModel):
     items: list[AppItemPayload] = Field(default_factory=list)
