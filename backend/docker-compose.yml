@@ -1,0 +1,10 @@
+services:
+  omahsaya-backend:
+    build: .
+    container_name: omahsaya-ai-backend
+    ports:
+      - "${PORT:-2323}:2323"
+    environment:
+      - GEMINI_API_KEY=${GEMINI_API_KEY:-}
+      - GEMINI_MODEL=${GEMINI_MODEL:-gemini-2.5-flash}
+    restart: unless-stopped
