@@ -3,10 +3,7 @@ import 'package:provider/provider.dart';
 
 import '../models/item.dart';
 import '../models/stock_batch.dart';
-<<<<<<< HEAD
-=======
 import '../models/stock_transaction.dart';
->>>>>>> 315117f8b5d8edfa99e119e6ce0941fa3e2c1bf6
 import '../providers/inventory_provider.dart';
 import '../services/stock_service.dart';
 import '../theme/app_theme.dart';
@@ -38,11 +35,6 @@ class _ItemDetailSheetState extends State<_ItemDetailSheet> {
   @override
   void initState() {
     super.initState();
-<<<<<<< HEAD
-    if (widget.item.id != null) {
-      _batchesFuture =
-          context.read<InventoryProvider>().getItemBatches(widget.item.id!);
-=======
     _refreshBatches();
   }
 
@@ -64,7 +56,8 @@ class _ItemDetailSheetState extends State<_ItemDetailSheet> {
     return exp.difference(today).inDays;
   }
 
-  Future<void> _showAddBatchDialog(BuildContext context, Item currentItem) async {
+  Future<void> _showAddBatchDialog(
+      BuildContext context, Item currentItem) async {
     final qtyController = TextEditingController(text: '1');
     DateTime? selectedExpiry;
     String? error;
@@ -81,7 +74,7 @@ class _ItemDetailSheetState extends State<_ItemDetailSheet> {
                 controller: qtyController,
                 autofocus: true,
                 keyboardType:
-                const TextInputType.numberWithOptions(decimal: true),
+                    const TextInputType.numberWithOptions(decimal: true),
                 decoration: AppTheme.inputDecoration('Quantity').copyWith(
                   suffixText: currentItem.unit,
                   errorText: error,
@@ -91,7 +84,7 @@ class _ItemDetailSheetState extends State<_ItemDetailSheet> {
               ListTile(
                 contentPadding: EdgeInsets.zero,
                 leading:
-                const Icon(Icons.event_rounded, color: AppColors.primary),
+                    const Icon(Icons.event_rounded, color: AppColors.primary),
                 title: const Text('Expiry Date (Optional)'),
                 subtitle: Text(
                   selectedExpiry != null
@@ -137,19 +130,19 @@ class _ItemDetailSheetState extends State<_ItemDetailSheet> {
 
     if (confirmed != null && context.mounted) {
       final err = await context.read<InventoryProvider>().adjustStock(
-        item: currentItem,
-        type: StockTransaction.typeIn,
-        change: confirmed.qty,
-        expiryDate: confirmed.expiry,
-        note: 'Added batch',
-      );
+            item: currentItem,
+            type: StockTransaction.typeIn,
+            change: confirmed.qty,
+            expiryDate: confirmed.expiry,
+            note: 'Added batch',
+          );
       if (!context.mounted) return;
       if (err != null) {
-        ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(err)));
+        ScaffoldMessenger.of(context)
+            .showSnackBar(SnackBar(content: Text(err)));
       } else {
         _refreshBatches();
       }
->>>>>>> 315117f8b5d8edfa99e119e6ce0941fa3e2c1bf6
     }
   }
 
@@ -157,7 +150,7 @@ class _ItemDetailSheetState extends State<_ItemDetailSheet> {
   Widget build(BuildContext context) {
     final provider = context.watch<InventoryProvider>();
     final currentItem = provider.items.firstWhere(
-          (i) => i.id == widget.item.id,
+      (i) => i.id == widget.item.id,
       orElse: () => widget.item,
     );
 
@@ -185,10 +178,7 @@ class _ItemDetailSheetState extends State<_ItemDetailSheet> {
             ),
             const SizedBox(height: 18),
 
-<<<<<<< HEAD
-=======
             // Header item
->>>>>>> 315117f8b5d8edfa99e119e6ce0941fa3e2c1bf6
             Row(
               children: [
                 CategoryAvatar(category: currentItem.category, size: 48),
@@ -220,10 +210,7 @@ class _ItemDetailSheetState extends State<_ItemDetailSheet> {
             ),
             const SizedBox(height: 18),
 
-<<<<<<< HEAD
-=======
             // Kartu total stok + tombol stock adjustment
->>>>>>> 315117f8b5d8edfa99e119e6ce0941fa3e2c1bf6
             Container(
               padding: const EdgeInsets.all(14),
               decoration: AppTheme.cardDecoration(),
@@ -285,26 +272,16 @@ class _ItemDetailSheetState extends State<_ItemDetailSheet> {
             ),
             const SizedBox(height: 20),
 
-<<<<<<< HEAD
-=======
             // Bagian batch & expiry (FEFO dari SQLite)
->>>>>>> 315117f8b5d8edfa99e119e6ce0941fa3e2c1bf6
             Row(
               mainAxisAlignment: MainAxisAlignment.spaceBetween,
               children: [
                 const Text(
-                  'Batches & Expiry Dates (FEFO)',
+                  'Batches & Expiry Dates',
                   style: TextStyle(fontSize: 15, fontWeight: FontWeight.w700),
                 ),
                 TextButton.icon(
-<<<<<<< HEAD
-                  onPressed: () {
-                    Navigator.pop(context);
-                    showStockAdjustmentSheet(context, item);
-                  },
-=======
                   onPressed: () => _showAddBatchDialog(context, currentItem),
->>>>>>> 315117f8b5d8edfa99e119e6ce0941fa3e2c1bf6
                   icon: const Icon(Icons.add_rounded, size: 18),
                   label: const Text('Add Batch'),
                 ),
@@ -320,94 +297,6 @@ class _ItemDetailSheetState extends State<_ItemDetailSheet> {
                     child: Center(child: CircularProgressIndicator()),
                   );
                 }
-<<<<<<< HEAD
-                final batches = snapshot.data ?? const [];
-                if (batches.isEmpty) {
-                  return const Text(
-                    'No active batch tracking recorded.',
-                    style: TextStyle(fontSize: 13, color: Colors.black54),
-                  );
-                }
-                return ConstrainedBox(
-                  constraints: const BoxConstraints(maxHeight: 220),
-                  child: ListView.builder(
-                    shrinkWrap: true,
-                    itemCount: batches.length,
-                    itemBuilder: (context, idx) {
-                      final batch = batches[idx];
-                      final exp = batch.expiryDate;
-                      final daysLeft =
-                          exp?.difference(DateTime.now()).inDays;
-                      final isExpired = daysLeft != null && daysLeft < 0;
-                      final isUrgent = daysLeft != null && daysLeft <= 3;
-                      final badgeColor = isExpired
-                          ? AppColors.outOfStock
-                          : isUrgent
-                              ? AppColors.lowStock
-                              : AppColors.available;
-
-                      return Container(
-                        margin: const EdgeInsets.only(bottom: 8),
-                        padding: const EdgeInsets.symmetric(
-                          horizontal: 14,
-                          vertical: 10,
-                        ),
-                        decoration: AppTheme.cardDecoration(),
-                        child: Row(
-                          mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                          children: [
-                            Expanded(
-                              child: Column(
-                                crossAxisAlignment: CrossAxisAlignment.start,
-                                children: [
-                                  Text(
-                                    idx == 0
-                                        ? 'Batch #1 (Use First) • ${batch.source}'
-                                        : 'Batch #${idx + 1} • ${batch.source}',
-                                    style: const TextStyle(
-                                      fontWeight: FontWeight.w700,
-                                      fontSize: 13,
-                                    ),
-                                  ),
-                                  const SizedBox(height: 2),
-                                  Text(
-                                    exp != null
-                                        ? 'Exp: ${exp.day}/${exp.month}/${exp.year} (${isExpired ? "Expired" : "$daysLeft days left"})'
-                                        : 'No expiry date',
-                                    style: TextStyle(
-                                      fontSize: 12,
-                                      color: (isExpired || isUrgent)
-                                          ? AppColors.outOfStock
-                                          : AppColors.text.withAlpha(160),
-                                    ),
-                                  ),
-                                ],
-                              ),
-                            ),
-                            Container(
-                              padding: const EdgeInsets.symmetric(
-                                horizontal: 10,
-                                vertical: 4,
-                              ),
-                              decoration: BoxDecoration(
-                                color: badgeColor.withAlpha(30),
-                                borderRadius: BorderRadius.circular(12),
-                              ),
-                              child: Text(
-                                '${StockService.formatQuantity(batch.quantityRemaining)} ${item.unit}',
-                                style: TextStyle(
-                                  fontSize: 12,
-                                  fontWeight: FontWeight.w700,
-                                  color: badgeColor,
-                                ),
-                              ),
-                            ),
-                          ],
-                        ),
-                      );
-                    },
-                  ),
-=======
 
                 final batches = snapshot.data ?? [];
                 if (batches.isEmpty) {
@@ -422,12 +311,14 @@ class _ItemDetailSheetState extends State<_ItemDetailSheet> {
                   );
                 }
 
-                return Column(
-                  children: [
-                    for (var i = 0; i < batches.length; i++)
-                      _buildBatchTile(batches[i], i, currentItem.unit),
-                  ],
->>>>>>> 315117f8b5d8edfa99e119e6ce0941fa3e2c1bf6
+                return ConstrainedBox(
+                  constraints: const BoxConstraints(maxHeight: 220),
+                  child: ListView.builder(
+                    shrinkWrap: true,
+                    itemCount: batches.length,
+                    itemBuilder: (_, i) =>
+                        _buildBatchTile(batches[i], i, currentItem.unit),
+                  ),
                 );
               },
             ),
@@ -436,9 +327,6 @@ class _ItemDetailSheetState extends State<_ItemDetailSheet> {
       ),
     );
   }
-<<<<<<< HEAD
-}
-=======
 
   Widget _buildBatchTile(StockBatch batch, int index, String unit) {
     final daysLeft = _daysUntil(batch.expiryDate);
@@ -453,10 +341,10 @@ class _ItemDetailSheetState extends State<_ItemDetailSheet> {
       expiryLabel = 'No expiry date';
     } else if (isExpired) {
       expiryLabel =
-      'Exp: ${batch.expiryDate!.day}/${batch.expiryDate!.month}/${batch.expiryDate!.year} (Expired)';
+          'Exp: ${batch.expiryDate!.day}/${batch.expiryDate!.month}/${batch.expiryDate!.year} (Expired)';
     } else {
       expiryLabel =
-      'Exp: ${batch.expiryDate!.day}/${batch.expiryDate!.month}/${batch.expiryDate!.year} ($daysLeft days left)';
+          'Exp: ${batch.expiryDate!.day}/${batch.expiryDate!.month}/${batch.expiryDate!.year} ($daysLeft days left)';
     }
 
     return Container(
@@ -466,27 +354,31 @@ class _ItemDetailSheetState extends State<_ItemDetailSheet> {
       child: Row(
         mainAxisAlignment: MainAxisAlignment.spaceBetween,
         children: [
-          Column(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              Text(
-                index == 0 ? 'Batch #1 (Use First)' : 'Batch #${index + 1}',
-                style: const TextStyle(
-                  fontWeight: FontWeight.w700,
-                  fontSize: 13,
+          Expanded(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text(
+                  index == 0
+                      ? 'Batch #1 (Use First) • ${batch.source}'
+                      : 'Batch #${index + 1} • ${batch.source}',
+                  style: const TextStyle(
+                    fontWeight: FontWeight.w700,
+                    fontSize: 13,
+                  ),
                 ),
-              ),
-              const SizedBox(height: 2),
-              Text(
-                expiryLabel,
-                style: TextStyle(
-                  fontSize: 12,
-                  color: isExpired
-                      ? AppColors.outOfStock
-                      : AppColors.text.withAlpha(160),
+                const SizedBox(height: 2),
+                Text(
+                  expiryLabel,
+                  style: TextStyle(
+                    fontSize: 12,
+                    color: isExpired
+                        ? AppColors.outOfStock
+                        : AppColors.text.withAlpha(160),
+                  ),
                 ),
-              ),
-            ],
+              ],
+            ),
           ),
           Container(
             padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
@@ -508,4 +400,3 @@ class _ItemDetailSheetState extends State<_ItemDetailSheet> {
     );
   }
 }
->>>>>>> 315117f8b5d8edfa99e119e6ce0941fa3e2c1bf6

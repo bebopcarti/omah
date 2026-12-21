@@ -2,7 +2,6 @@ import json
 import os
 from unittest.mock import patch
 
-import pytest
 from fastapi.testclient import TestClient
 
 os.environ["SKIP_OCR_WARMUP"] = "1"
@@ -22,6 +21,14 @@ from app.schemas import (  # noqa: E402
 
 client = TestClient(app)
 
+APP_CATEGORIES = [
+    {"id": 1, "name": "Kitchen"},
+    {"id": 2, "name": "Cleaning"},
+    {"id": 3, "name": "Bathroom"},
+    {"id": 4, "name": "Essentials"},
+    {"id": 5, "name": "Food & Beverages"},
+]
+
 
 def test_health_endpoint():
     resp = client.get("/health")
@@ -33,7 +40,7 @@ def test_health_endpoint():
     assert "gemini_model" in data
 
 
-def test_scan_receipt_with_mocked_ocr_and_gemini():
+def test_scan_receipt_with_app_sqlite_items_and_categories():
     fake_jpeg = b"\xff\xd8\xff\xe0" + b"\x00" * 64
     fake_ocr_items = [
         ItemBarang(nama_barang="INDOMILK UHT FC 1L", jumlah_barang=2, harga_terdeteksi=34000)
@@ -42,15 +49,17 @@ def test_scan_receipt_with_mocked_ocr_and_gemini():
         purchase_date="2026-12-21",
         items=[
             ScannedReceiptItem(
+                item_id=10,
                 detected_name="INDOMILK UHT FC 1L",
-                normalized_name="Susu UHT Full Cream 1L",
-                matched_item_id=10,
+                name="Susu UHT Full Cream 1L",
+                category_id=5,
+                category="Food & Beverages",
                 quantity=2.0,
                 unit="carton",
-                category="Food & Beverages",
+                minimum_stock=2.0,
                 price=34000.0,
                 estimated_expiry_days=180,
-                estimated_expiry_date="2027-06-19",
+                expiry_date="2027-06-19",
             )
         ],
     )
@@ -65,8 +74,18 @@ def test_scan_receipt_with_mocked_ocr_and_gemini():
             "/api/v1/receipt/scan",
             files={"file": ("receipt.jpg", fake_jpeg, "application/octet-stream")},
             data={
-                "inventory_json": json.dumps([{"id": 10, "name": "Susu UHT Full Cream 1L", "category": "Food & Beverages", "unit": "carton"}]),
-                "categories_json": json.dumps(["Kitchen", "Cleaning", "Bathroom", "Essentials", "Food & Beverages"]),
+                "items_json": json.dumps([
+                    {
+                        "id": 10,
+                        "name": "Susu UHT Full Cream 1L",
+                        "category_id": 5,
+                        "category": "Food & Beverages",
+                        "unit": "carton",
+                        "quantity": 1.0,
+                        "minimum_stock": 2.0,
+                    }
+                ]),
+                "categories_json": json.dumps(APP_CATEGORIES),
             },
         )
 
@@ -75,9 +94,11 @@ def test_scan_receipt_with_mocked_ocr_and_gemini():
     assert body["ai_enriched"] is True
     assert body["purchase_date"] == "2026-12-21"
     assert len(body["items"]) == 1
-    assert body["items"][0]["matched_item_id"] == 10
-    assert body["items"][0]["normalized_name"] == "Susu UHT Full Cream 1L"
-    assert body["items"][0]["estimated_expiry_date"] == "2027-06-19"
+    assert body["items"][0]["item_id"] == 10
+    assert body["items"][0]["category_id"] == 5
+    assert body["items"][0]["detected_name"] == "INDOMILK UHT FC 1L"
+    assert body["items"][0]["name"] == "Susu UHT Full Cream 1L"
+    assert body["items"][0]["expiry_date"] == "2027-06-19"
 
 
 def test_scan_receipt_fallback_without_gemini():
@@ -94,44 +115,48 @@ def test_scan_receipt_fallback_without_gemini():
         resp = client.post(
             "/api/v1/receipt/scan",
             files={"file": ("receipt.jpg", fake_jpeg, "image/jpeg")},
+            data={"categories_json": json.dumps(APP_CATEGORIES)},
         )
 
     assert resp.status_code == 200
     body = resp.json()
     assert body["ai_enriched"] is False
     assert len(body["items"]) == 1
+    assert body["items"][0]["category_id"] == 1
     assert body["items"][0]["category"] == "Kitchen"
-    assert body["items"][0]["estimated_expiry_date"] is not None
+    assert body["items"][0]["expiry_date"] is not None
 
 
-def test_parse_stock_nl_with_gemini_and_fallback():
+def test_parse_stock_nl_with_app_items_and_fallback():
     payload = {
         "text": "Bought 1 tray of eggs and used 500ml of cooking oil",
-        "inventory_items": [
-            {"id": 1, "name": "Eggs", "category": "Food & Beverages", "unit": "tray", "quantity": 0.0, "minimum_stock": 1.0},
-            {"id": 2, "name": "Cooking Oil", "category": "Kitchen", "unit": "L", "quantity": 2.0, "minimum_stock": 0.5},
+        "items": [
+            {"id": 1, "name": "Eggs", "category_id": 5, "category": "Food & Beverages", "unit": "tray", "quantity": 0.0, "minimum_stock": 1.0},
+            {"id": 2, "name": "Cooking Oil", "category_id": 1, "category": "Kitchen", "unit": "L", "quantity": 2.0, "minimum_stock": 0.5},
         ],
-        "categories": ["Kitchen", "Cleaning", "Bathroom", "Essentials", "Food & Beverages"],
+        "categories": APP_CATEGORIES,
     }
 
     fake_ai = GeminiStockActionsSchema(
         actions=[
             ParsedStockActionSchema(
                 type="IN",
+                item_id=1,
                 name="Eggs",
-                matched_item_id=1,
+                category_id=5,
+                category="Food & Beverages",
                 quantity=1.0,
                 unit="tray",
-                category="Food & Beverages",
-                estimated_expiry_date="2027-01-04",
+                expiry_date="2027-01-04",
             ),
             ParsedStockActionSchema(
                 type="OUT",
+                item_id=2,
                 name="Cooking Oil",
-                matched_item_id=2,
+                category_id=1,
+                category="Kitchen",
                 quantity=0.5,
                 unit="L",
-                category="Kitchen",
             ),
         ]
     )
@@ -146,10 +171,11 @@ def test_parse_stock_nl_with_gemini_and_fallback():
     data = resp.json()
     assert data["ai_powered"] is True
     assert len(data["actions"]) == 2
+    assert data["actions"][0]["item_id"] == 1
+    assert data["actions"][1]["item_id"] == 2
     assert data["actions"][1]["quantity"] == 0.5
     assert data["actions"][1]["unit"] == "L"
 
-    # Also verify deterministic fallback converts 500ml -> 0.5 L
     with patch("app.gemini_service.is_gemini_configured", return_value=False):
         resp_fb = client.post("/api/v1/stock/parse-nl", json=payload)
     assert resp_fb.status_code == 200
@@ -161,18 +187,18 @@ def test_parse_stock_nl_with_gemini_and_fallback():
     assert fb_data["actions"][1]["unit"] == "L"
 
 
-def test_parse_usage_nl():
+def test_parse_usage_nl_caps_to_available_quantity():
     payload = {
         "text": "Finished cooking using 3 eggs and 200ml of cooking oil",
-        "inventory_items": [
-            {"id": 1, "name": "Eggs", "category": "Food & Beverages", "unit": "pcs", "quantity": 12.0, "minimum_stock": 4.0},
-            {"id": 2, "name": "Cooking Oil", "category": "Kitchen", "unit": "L", "quantity": 1.5, "minimum_stock": 0.5},
+        "available_items": [
+            {"id": 1, "name": "Eggs", "category_id": 5, "category": "Food & Beverages", "unit": "pcs", "quantity": 12.0, "minimum_stock": 4.0},
+            {"id": 2, "name": "Cooking Oil", "category_id": 1, "category": "Kitchen", "unit": "L", "quantity": 1.5, "minimum_stock": 0.5},
         ],
     }
     fake_ai = GeminiUsageItemsSchema(
         items=[
-            ParsedUsageItemSchema(name="Eggs", matched_item_id=1, used_quantity=3.0, unit="pcs"),
-            ParsedUsageItemSchema(name="Cooking Oil", matched_item_id=2, used_quantity=0.2, unit="L"),
+            ParsedUsageItemSchema(item_id=1, name="Eggs", used_quantity=3.0, unit="pcs"),
+            ParsedUsageItemSchema(item_id=2, name="Cooking Oil", used_quantity=0.2, unit="L"),
         ]
     )
     with (
@@ -185,18 +211,26 @@ def test_parse_usage_nl():
     data = resp.json()
     assert data["ai_powered"] is True
     assert len(data["items"]) == 2
-    assert data["items"][0]["matched_item_id"] == 1
+    assert data["items"][0]["item_id"] == 1
     assert data["items"][1]["used_quantity"] == 0.2
 
 
-def test_suggest_restock_excludes_existing_and_uses_gemini():
+def test_suggest_restock_uses_batches_usage_and_excludes_shopping_list():
     payload = {
-        "inventory_items": [
-            {"id": 1, "name": "Fresh Milk UHT", "category": "Food & Beverages", "unit": "box", "quantity": 1.0, "minimum_stock": 2.0, "used_last_30_days": 15.0, "days_observed": 30},
-            {"id": 2, "name": "Dish Soap", "category": "Cleaning", "unit": "pouch", "quantity": 0.0, "minimum_stock": 1.0, "used_last_30_days": 2.0, "days_observed": 30},
-            {"id": 3, "name": "Rice", "category": "Food & Beverages", "unit": "kg", "quantity": 10.0, "minimum_stock": 2.0, "used_last_30_days": 2.0, "days_observed": 30},
+        "items": [
+            {"id": 1, "name": "Fresh Milk UHT", "category_id": 5, "category": "Food & Beverages", "unit": "box", "quantity": 1.0, "minimum_stock": 2.0},
+            {"id": 2, "name": "Dish Soap", "category_id": 2, "category": "Cleaning", "unit": "pouch", "quantity": 0.0, "minimum_stock": 1.0},
+            {"id": 3, "name": "Rice", "category_id": 5, "category": "Food & Beverages", "unit": "kg", "quantity": 10.0, "minimum_stock": 2.0},
         ],
-        "existing_shopping_names": ["Dish Soap"],
+        "expiring_batches": [
+            {"id": 11, "item_id": 1, "quantity_remaining": 1.0, "expiry_date": "2026-12-23", "source": "Receipt"},
+        ],
+        "usage_stats": [
+            {"item_id": 1, "used_last_30_days": 15.0, "tx_count_last_30_days": 10, "days_observed": 30},
+        ],
+        "shopping_list": [
+            {"id": 99, "item_id": 2, "name": "Dish Soap", "quantity": 2.0, "unit": "pouch", "is_purchased": False},
+        ],
     }
     fake_ai = GeminiRestockSchema(
         suggestions=[

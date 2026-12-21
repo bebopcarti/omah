@@ -8,6 +8,8 @@ import 'package:http_parser/http_parser.dart';
 
 import '../models/ai_models.dart';
 import '../models/item.dart';
+import '../models/shopping_item.dart';
+import '../models/stock_batch.dart';
 
 class AiApiException implements Exception {
   final String message;
@@ -19,7 +21,8 @@ class AiApiException implements Exception {
   String toString() => message;
 }
 
-/// HTTP client communicating with the Dockerized OmahSaya AI & OCR backend.
+/// HTTP client communicating with the stateless Dockerized OmahSaya AI & OCR backend.
+/// Every request sends live SQLite v2 data from the Flutter app.
 class AiApiService {
   static const String _envBackendUrl = String.fromEnvironment('BACKEND_URL');
 
@@ -50,20 +53,55 @@ class AiApiService {
     return trimmed;
   }
 
-  List<Map<String, dynamic>> _serializeInventory(List<Item> inventory) =>
-      inventory
-          .where((i) => i.id != null)
+  List<Map<String, dynamic>> _serializeItems(List<Item> items) => items
+      .where((i) => i.id != null)
+      .map(
+        (i) => {
+          'id': i.id,
+          'name': i.name,
+          'category_id': i.categoryId,
+          'category': i.category,
+          'quantity': i.quantity,
+          'unit': i.unit,
+          'minimum_stock': i.minimumStock,
+          'status': i.status,
+          if (i.nearestExpiryDate != null)
+            'nearest_expiry_date':
+                i.nearestExpiryDate!.toIso8601String().split('T').first,
+        },
+      )
+      .toList();
+
+  List<Map<String, dynamic>> _serializeCategories(
+          List<ItemCategory> categories) =>
+      categories.map((c) => {'id': c.id, 'name': c.name}).toList();
+
+  List<Map<String, dynamic>> _serializeBatches(List<StockBatch> batches) =>
+      batches
           .map(
-            (i) => {
-              'id': i.id,
-              'name': i.name,
-              'category': i.category,
-              'unit': i.unit,
-              'quantity': i.quantity,
-              'minimum_stock': i.minimumStock,
-              if (i.nearestExpiryDate != null)
-                'nearest_expiry_date':
-                    i.nearestExpiryDate!.toIso8601String().split('T').first,
+            (b) => {
+              if (b.id != null) 'id': b.id,
+              'item_id': b.itemId,
+              'quantity_remaining': b.quantityRemaining,
+              'purchase_date': b.purchaseDate.toIso8601String().split('T').first,
+              if (b.expiryDate != null)
+                'expiry_date': b.expiryDate!.toIso8601String().split('T').first,
+              'source': b.source,
+            },
+          )
+          .toList();
+
+  List<Map<String, dynamic>> _serializeShoppingList(
+          List<ShoppingItem> shoppingList) =>
+      shoppingList
+          .map(
+            (s) => {
+              if (s.id != null) 'id': s.id,
+              'item_id': s.itemId,
+              'name': s.name,
+              'quantity': s.quantity,
+              'unit': s.unit,
+              'is_purchased': s.isPurchased,
             },
           )
           .toList();
@@ -116,7 +154,7 @@ class AiApiService {
   Future<ScannedReceiptResult> scanReceipt({
     required String baseUrl,
     required String imagePath,
-    required List<Item> inventory,
+    required List<Item> items,
     required List<ItemCategory> categories,
   }) async {
     final url = normalizeBaseUrl(baseUrl);
@@ -132,10 +170,9 @@ class AiApiService {
           contentType: _mediaTypeForPath(imagePath),
         ),
       );
-      request.fields['inventory_json'] =
-          jsonEncode(_serializeInventory(inventory));
+      request.fields['items_json'] = jsonEncode(_serializeItems(items));
       request.fields['categories_json'] =
-          jsonEncode(categories.map((c) => c.name).toList());
+          jsonEncode(_serializeCategories(categories));
 
       final streamed =
           await _client.send(request).timeout(const Duration(seconds: 45));
@@ -166,7 +203,7 @@ class AiApiService {
   Future<List<ParsedStockAction>> parseStockNaturalLanguage({
     required String baseUrl,
     required String text,
-    required List<Item> inventory,
+    required List<Item> items,
     required List<ItemCategory> categories,
   }) async {
     final url = normalizeBaseUrl(baseUrl);
@@ -177,8 +214,8 @@ class AiApiService {
             headers: const {'Content-Type': 'application/json'},
             body: jsonEncode({
               'text': text.trim(),
-              'inventory_items': _serializeInventory(inventory),
-              'categories': categories.map((c) => c.name).toList(),
+              'items': _serializeItems(items),
+              'categories': _serializeCategories(categories),
             }),
           )
           .timeout(const Duration(seconds: 25));
@@ -212,7 +249,7 @@ class AiApiService {
   Future<List<ParsedUsageItem>> parseUsageNaturalLanguage({
     required String baseUrl,
     required String text,
-    required List<Item> inventory,
+    required List<Item> availableItems,
   }) async {
     final url = normalizeBaseUrl(baseUrl);
     try {
@@ -222,7 +259,7 @@ class AiApiService {
             headers: const {'Content-Type': 'application/json'},
             body: jsonEncode({
               'text': text.trim(),
-              'inventory_items': _serializeInventory(inventory),
+              'available_items': _serializeItems(availableItems),
             }),
           )
           .timeout(const Duration(seconds: 25));
@@ -255,8 +292,10 @@ class AiApiService {
 
   Future<List<RestockSuggestion>> fetchRestockSuggestions({
     required String baseUrl,
-    required List<Map<String, dynamic>> inventoryWithUsage,
-    required List<String> existingShoppingNames,
+    required List<Item> items,
+    required List<StockBatch> expiringBatches,
+    required List<Map<String, dynamic>> usageStats,
+    required List<ShoppingItem> shoppingList,
   }) async {
     final url = normalizeBaseUrl(baseUrl);
     try {
@@ -265,8 +304,10 @@ class AiApiService {
             Uri.parse('$url/api/v1/restock/suggest'),
             headers: const {'Content-Type': 'application/json'},
             body: jsonEncode({
-              'inventory_items': inventoryWithUsage,
-              'existing_shopping_names': existingShoppingNames,
+              'items': _serializeItems(items),
+              'expiring_batches': _serializeBatches(expiringBatches),
+              'usage_stats': usageStats,
+              'shopping_list': _serializeShoppingList(shoppingList),
             }),
           )
           .timeout(const Duration(seconds: 25));

@@ -20,8 +20,9 @@ from .ocr_engine import (
     run_receipt_ocr,
 )
 from .schemas import (
+    AppCategoryPayload,
+    AppItemPayload,
     HealthResponse,
-    InventoryContextItem,
     LegacyReceiptResponse,
     NaturalLanguageStockRequest,
     NaturalLanguageStockResponse,
@@ -47,8 +48,12 @@ async def lifespan(_app: FastAPI):
 
 app = FastAPI(
     title="OmahSaya Integrated AI & OCR Backend",
-    description="Dockerized FastAPI backend integrating RapidOCR and Google Gemini for OmahSaya Android app",
-    version="4.0.0",
+    description=(
+        "Stateless Dockerized FastAPI backend configured directly around OmahSaya "
+        "Flutter SQLite v2 models (Item, ItemCategory, StockBatch, StockTransaction, "
+        "ShoppingItem, Receipt, ReceiptLine) using RapidOCR + Google Gemini."
+    ),
+    version="4.1.0",
     lifespan=lifespan,
 )
 
@@ -71,6 +76,25 @@ def _validate_image_upload(file: UploadFile, image_bytes: bytes) -> str:
             detail="Uploaded file must be an image (JPG, PNG, WEBP).",
         )
     return detect_image_mime_type(image_bytes)
+
+
+def _parse_categories_payload(raw_json: str) -> list[AppCategoryPayload]:
+    if not raw_json.strip():
+        return [
+            AppCategoryPayload(id=idx + 1, name=name)
+            for idx, name in enumerate(DEFAULT_CATEGORIES)
+        ]
+    raw = json.loads(raw_json)
+    result: list[AppCategoryPayload] = []
+    for idx, entry in enumerate(raw):
+        if isinstance(entry, dict):
+            result.append(AppCategoryPayload.model_validate(entry))
+        elif isinstance(entry, str) and entry.strip():
+            result.append(AppCategoryPayload(id=idx + 1, name=entry.strip()))
+    return result or [
+        AppCategoryPayload(id=idx + 1, name=name)
+        for idx, name in enumerate(DEFAULT_CATEGORIES)
+    ]
 
 
 @app.get("/health", response_model=HealthResponse)
@@ -110,22 +134,23 @@ async def extract_receipt_legacy(file: UploadFile = File(...)) -> LegacyReceiptR
 @app.post("/api/v1/receipt/scan", response_model=ReceiptScanResponse)
 async def scan_receipt(
     file: UploadFile = File(...),
+    items_json: str = Form("[]"),
     inventory_json: str = Form("[]"),
     categories_json: str = Form("[]"),
 ) -> ReceiptScanResponse:
-    """Feature 1: Receipt OCR (RapidOCR) + Gemini multimodal enrichment."""
+    """Feature 1: Receipt OCR (RapidOCR) + Gemini multimodal enrichment using app SQLite items & categories."""
     image_bytes = await file.read()
     mime_type = _validate_image_upload(file, image_bytes)
 
+    raw_items_str = items_json if items_json.strip() not in ("", "[]") else inventory_json
     try:
-        raw_inv = json.loads(inventory_json) if inventory_json.strip() else []
-        inventory_items = [InventoryContextItem.model_validate(x) for x in raw_inv]
+        raw_inv = json.loads(raw_items_str) if raw_items_str.strip() else []
+        app_items = [AppItemPayload.model_validate(x) for x in raw_inv]
     except Exception as exc:
-        raise HTTPException(status_code=400, detail=f"Invalid inventory_json: {exc}") from exc
+        raise HTTPException(status_code=400, detail=f"Invalid items_json: {exc}") from exc
 
     try:
-        raw_cats = json.loads(categories_json) if categories_json.strip() else []
-        categories = [str(c) for c in raw_cats if str(c).strip()] or DEFAULT_CATEGORIES
+        app_categories = _parse_categories_payload(categories_json)
     except Exception as exc:
         raise HTTPException(status_code=400, detail=f"Invalid categories_json: {exc}") from exc
 
@@ -150,8 +175,8 @@ async def scan_receipt(
         ocr_date=ocr_date,
         ocr_items=ocr_items,
         raw_text=raw_text,
-        inventory_items=inventory_items,
-        categories=categories,
+        items=app_items,
+        categories=app_categories,
     )
 
 
@@ -159,7 +184,7 @@ async def scan_receipt(
 def parse_stock_natural_language(
     req: NaturalLanguageStockRequest,
 ) -> NaturalLanguageStockResponse:
-    """Feature 2: Natural-language IN/OUT stock logging."""
+    """Feature 2: Natural-language IN/OUT stock logging using app SQLite items & categories."""
     return parse_stock_nl(req)
 
 
@@ -167,7 +192,7 @@ def parse_stock_natural_language(
 def parse_usage_natural_language(
     req: UsageParseRequest,
 ) -> UsageParseResponse:
-    """Feature 3: Natural-language daily consumption (OUT) logging."""
+    """Feature 3: Natural-language daily consumption (OUT) logging using app available_items."""
     return parse_usage_nl(req)
 
 
@@ -175,5 +200,5 @@ def parse_usage_natural_language(
 def suggest_restock_items(
     req: RestockSuggestRequest,
 ) -> RestockSuggestResponse:
-    """Feature 4: AI-assisted restock and depletion predictions."""
+    """Feature 4: AI-assisted restock predictions from app items, expiring_batches, usage_stats, and shopping_list."""
     return suggest_restock(req)

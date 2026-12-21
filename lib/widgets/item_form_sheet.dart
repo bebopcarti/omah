@@ -1,4 +1,4 @@
-import 'package:flutter/material.dart';
+import 'package:material_ui/material_ui.dart';
 import 'package:provider/provider.dart';
 
 import '../models/item.dart';
@@ -132,7 +132,7 @@ class _ItemFormSheetState extends State<ItemFormSheet> {
               ),
               const SizedBox(height: 12),
               DropdownButtonFormField<int>(
-                value: _categoryId,
+                initialValue: _categoryId,
                 decoration: AppTheme.inputDecoration('Category'),
                 items: [
                   for (final c in categories)

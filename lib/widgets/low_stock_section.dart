@@ -11,64 +11,12 @@ import 'gradient_widgets.dart';
 import 'item_card.dart';
 import 'stock_adjustment_sheet.dart';
 
-<<<<<<< HEAD
-/// Bagian "Needs Attention": barang Low Stock, Out of Stock, dan hampir kedaluwarsa.
-=======
 /// Bagian "Needs Attention": barang Low Stock, Out of Stock, dan Expiring/Expired.
->>>>>>> 315117f8b5d8edfa99e119e6ce0941fa3e2c1bf6
 class LowStockSection extends StatelessWidget {
   const LowStockSection({super.key});
 
   @override
   Widget build(BuildContext context) {
-<<<<<<< HEAD
-    final allItems = context.watch<InventoryProvider>().items;
-    final now = DateTime.now();
-
-    final attentionItems = allItems.where((item) {
-      final isStockAlert = item.status != StockService.available;
-      final daysLeft = item.nearestExpiryDate?.difference(now).inDays;
-      final isExpiryAlert = daysLeft != null && daysLeft <= 3;
-      return isStockAlert || isExpiryAlert;
-    }).toList();
-
-    attentionItems.sort((a, b) {
-      final aOut = a.status == StockService.outOfStock ? 0 : 1;
-      final bOut = b.status == StockService.outOfStock ? 0 : 1;
-      if (aOut != bOut) return aOut.compareTo(bOut);
-      return a.name.toLowerCase().compareTo(b.name.toLowerCase());
-    });
-
-    return Column(
-      crossAxisAlignment: CrossAxisAlignment.start,
-      children: [
-        const SectionTitle('Needs Attention'),
-        const SizedBox(height: 12),
-        if (attentionItems.isEmpty)
-          Container(
-            width: double.infinity,
-            padding: const EdgeInsets.all(16),
-            decoration: AppTheme.cardDecoration(),
-            child: const Row(
-              children: [
-                Icon(Icons.celebration_rounded, color: AppColors.available),
-                SizedBox(width: 12),
-                Expanded(
-                  child: Text('All stocked up. Nothing needs attention.'),
-                ),
-              ],
-            ),
-          )
-        else
-          for (var i = 0; i < attentionItems.length; i++)
-            Padding(
-              padding: const EdgeInsets.only(bottom: 10),
-              child: FadeSlideIn(
-                index: i,
-                child: _LowStockRow(
-                  item: attentionItems[i],
-                  expiryDate: attentionItems[i].nearestExpiryDate,
-=======
     final provider = context.watch<InventoryProvider>();
     final stockAlertItems = provider.needsAttention;
 
@@ -144,7 +92,6 @@ class LowStockSection extends StatelessWidget {
                       expiryDate: attentionList[i].expiryDate,
                     ),
                   ),
->>>>>>> 315117f8b5d8edfa99e119e6ce0941fa3e2c1bf6
                 ),
           ],
         );
@@ -153,16 +100,10 @@ class LowStockSection extends StatelessWidget {
   }
 }
 
-class _LowStockRow extends StatelessWidget {
+class _AttentionTile extends StatelessWidget {
   final Item item;
   final DateTime? expiryDate;
 
-<<<<<<< HEAD
-  const _LowStockRow({
-    required this.item,
-    this.expiryDate,
-  });
-=======
   const _AttentionTile({required this.item, this.expiryDate});
 
   int? _daysUntilExpiry() {
@@ -172,37 +113,38 @@ class _LowStockRow extends StatelessWidget {
     final exp = DateTime(expiryDate!.year, expiryDate!.month, expiryDate!.day);
     return exp.difference(today).inDays;
   }
->>>>>>> 315117f8b5d8edfa99e119e6ce0941fa3e2c1bf6
 
   @override
   Widget build(BuildContext context) {
-    final now = DateTime.now();
-    final daysLeft = expiryDate?.difference(now).inDays;
+    final daysLeft = _daysUntilExpiry();
     final isExpired = daysLeft != null && daysLeft < 0;
     final isExpiringSoon = daysLeft != null && daysLeft >= 0 && daysLeft <= 3;
     final hasExpiryAlert = isExpired || isExpiringSoon;
-    final isStockAlert = item.status != StockService.available;
 
-    final Color highlightColor;
-    if (isExpired || item.status == StockService.outOfStock) {
-      highlightColor = AppColors.outOfStock;
-    } else if (isExpiringSoon || item.status == StockService.lowStock) {
-      highlightColor = AppColors.lowStock;
+    final isStockAlert = item.status == StockService.lowStock ||
+        item.status == StockService.outOfStock;
+
+    final Color primaryColor;
+    if (isExpired) {
+      primaryColor = AppColors.outOfStock;
+    } else if (isExpiringSoon) {
+      primaryColor = AppColors.lowStock;
     } else {
-      highlightColor = AppColors.available;
+      primaryColor = AppColors.forStatus(item.status);
     }
 
     final stockText =
         '${StockService.formatQuantity(item.quantity)} ${item.unit} remaining';
-    final String? expiryText;
+    String? expiryText;
     if (isExpired) {
-      expiryText = 'Expired ${daysLeft.abs()}d ago';
-    } else if (daysLeft == 0) {
-      expiryText = 'Expires today';
+      final overdueDays = daysLeft.abs();
+      expiryText = overdueDays == 1
+          ? 'Expired yesterday'
+          : 'Expired $overdueDays days ago';
     } else if (isExpiringSoon) {
-      expiryText = 'Expires in ${daysLeft}d';
-    } else {
-      expiryText = null;
+      expiryText = daysLeft == 0
+          ? 'Expires today'
+          : (daysLeft == 1 ? 'Expires tomorrow' : 'Expires in $daysLeft days');
     }
 
     return Container(
@@ -211,7 +153,11 @@ class _LowStockRow extends StatelessWidget {
       child: Material(
         color: Colors.transparent,
         child: InkWell(
-          onTap: () => showStockAdjustmentSheet(context, item),
+          onTap: () {
+            if (item.id != null) {
+              showStockAdjustmentSheet(context, item);
+            }
+          },
           child: Container(
             padding: const EdgeInsets.all(12),
             decoration: BoxDecoration(
@@ -219,8 +165,8 @@ class _LowStockRow extends StatelessWidget {
                 begin: Alignment.centerLeft,
                 end: Alignment.centerRight,
                 colors: [
-                  highlightColor.withAlpha(34),
-                  highlightColor.withAlpha(0),
+                  primaryColor.withAlpha(34),
+                  primaryColor.withAlpha(0),
                 ],
               ),
             ),
@@ -250,7 +196,7 @@ class _LowStockRow extends StatelessWidget {
                               ? AppColors.outOfStock
                               : AppColors.text.withAlpha(170),
                           fontWeight:
-                              isExpired ? FontWeight.w600 : FontWeight.normal,
+                          isExpired ? FontWeight.w600 : FontWeight.normal,
                         ),
                       ),
                     ],
@@ -266,8 +212,8 @@ class _LowStockRow extends StatelessWidget {
                         label: isExpired
                             ? 'Expired'
                             : (daysLeft == 0
-                                ? 'Exp Today'
-                                : 'Exp ${daysLeft}d'),
+                            ? 'Exp Today'
+                            : 'Exp ${daysLeft}d'),
                         color: isExpired
                             ? AppColors.outOfStock
                             : AppColors.lowStock,

@@ -109,18 +109,15 @@ class InventoryProvider extends ChangeNotifier {
     _isLoading = true;
     notifyListeners();
     try {
-<<<<<<< HEAD
       final savedUrl = await _db.getSetting(_backendUrlKey);
       if (savedUrl != null && savedUrl.trim().isNotEmpty) {
         _backendUrl = AiApiService.normalizeBaseUrl(savedUrl);
       }
       _categories = await _db.getCategories();
       await _reload();
+      _restockSuggestions = await _computeLocalRestockFallback();
+      notifyListeners();
       unawaited(refreshRestockSuggestions());
-=======
-      _categories = await _db.getCategories();
-      await _reload();
->>>>>>> 315117f8b5d8edfa99e119e6ce0941fa3e2c1bf6
     } catch (e, st) {
       debugPrint('Failed to load database: $e\n$st');
     } finally {
@@ -151,12 +148,17 @@ class InventoryProvider extends ChangeNotifier {
 
   // ----------------------------------------------------------- Helper Match
 
-  ItemCategory resolveCategory(String? rawCategory) {
+  ItemCategory resolveCategory({int? categoryId, String? categoryName}) {
     if (_categories.isEmpty) {
       return const ItemCategory(id: 1, name: 'Essentials');
     }
-    if (rawCategory != null && rawCategory.trim().isNotEmpty) {
-      final lowered = rawCategory.trim().toLowerCase();
+    if (categoryId != null) {
+      for (final c in _categories) {
+        if (c.id == categoryId) return c;
+      }
+    }
+    if (categoryName != null && categoryName.trim().isNotEmpty) {
+      final lowered = categoryName.trim().toLowerCase();
       for (final c in _categories) {
         if (c.name.toLowerCase() == lowered) return c;
       }
@@ -188,10 +190,10 @@ class InventoryProvider extends ChangeNotifier {
     return _categories.first;
   }
 
-  Item? findMatchingItem({int? matchedItemId, required String name}) {
-    if (matchedItemId != null) {
+  Item? findMatchingItem({int? itemId, required String name}) {
+    if (itemId != null) {
       for (final i in _items) {
-        if (i.id == matchedItemId) return i;
+        if (i.id == itemId) return i;
       }
     }
     final target = name.trim().toLowerCase();
@@ -222,18 +224,22 @@ class InventoryProvider extends ChangeNotifier {
     required String unit,
     required double minimumStock,
     DateTime? expiryDate,
+    String source = StockTransaction.sourceManual,
+    String? note,
   }) async {
-    final category = _categories.firstWhere((c) => c.id == categoryId);
+    final category = resolveCategory(categoryId: categoryId);
     await _db.insertItem(
       Item(
         name: name.trim(),
-        categoryId: categoryId,
+        categoryId: category.id,
         category: category.name,
         quantity: quantity,
         unit: unit.trim(),
         minimumStock: minimumStock,
       ),
       expiryDate: expiryDate,
+      source: source,
+      note: note,
     );
     await _reload();
     unawaited(refreshRestockSuggestions());
@@ -309,6 +315,7 @@ class InventoryProvider extends ChangeNotifier {
       quantity: double.parse(quantity.toStringAsFixed(3)),
       unit: item.unit,
     ));
+    _restockSuggestions.removeWhere((s) => s.itemId == item.id);
     await _reload();
     return true;
   }
@@ -346,10 +353,9 @@ class InventoryProvider extends ChangeNotifier {
     ShoppingItem item,
     double quantity, {
     DateTime? expiryDate,
-<<<<<<< HEAD
     bool syncToInventory = true,
   }) async {
-    final defaultCat = resolveCategory(null);
+    final defaultCat = resolveCategory();
     await _db.purchaseShoppingItem(
       item,
       quantity,
@@ -357,27 +363,19 @@ class InventoryProvider extends ChangeNotifier {
       syncToInventory: syncToInventory,
       defaultCategoryId: defaultCat.id,
     );
-=======
-  }) async {
-    await _db.purchaseShoppingItem(item, quantity, expiryDate: expiryDate);
->>>>>>> 315117f8b5d8edfa99e119e6ce0941fa3e2c1bf6
     await _reload();
     unawaited(refreshRestockSuggestions());
   }
 
-<<<<<<< HEAD
   // ------------------------------------------------------- AI Feature 1: OCR
 
   Future<ScannedReceiptResult> scanReceiptImage(String imagePath) =>
       _aiService.scanReceipt(
         baseUrl: _backendUrl,
         imagePath: imagePath,
-        inventory: _items,
+        items: _items,
         categories: _categories,
       );
-=======
-  // ----------------------------------------------------------------- Receipts
->>>>>>> 315117f8b5d8edfa99e119e6ce0941fa3e2c1bf6
 
   Future<int> saveScannedReceipt({
     required Receipt receipt,
@@ -390,7 +388,6 @@ class InventoryProvider extends ChangeNotifier {
       expiryDates: expiryDates,
     );
     await _reload();
-<<<<<<< HEAD
     unawaited(refreshRestockSuggestions());
     return receiptId;
   }
@@ -407,23 +404,26 @@ class InventoryProvider extends ChangeNotifier {
       if (!draft.selected || draft.quantity <= 0) continue;
 
       final existing = findMatchingItem(
-        matchedItemId: draft.matchedItemId,
-        name: draft.normalizedName,
+        itemId: draft.itemId,
+        name: draft.name,
       );
 
       int itemId;
       if (existing?.id != null) {
         itemId = existing!.id!;
       } else {
-        final category = resolveCategory(draft.category);
+        final category = resolveCategory(
+          categoryId: draft.categoryId,
+          categoryName: draft.category,
+        );
         itemId = await _db.insertItem(
           Item(
-            name: draft.normalizedName.trim(),
+            name: draft.name.trim(),
             categoryId: category.id,
             category: category.name,
             quantity: 0,
             unit: draft.unit.trim().isEmpty ? 'pcs' : draft.unit.trim(),
-            minimumStock: 1,
+            minimumStock: draft.minimumStock > 0 ? draft.minimumStock : 1,
           ),
           source: StockTransaction.sourceReceipt,
         );
@@ -433,7 +433,9 @@ class InventoryProvider extends ChangeNotifier {
         ReceiptLine(
           receiptId: 0,
           itemId: itemId,
-          detectedName: draft.normalizedName.trim(),
+          detectedName: draft.detectedName.trim().isEmpty
+              ? draft.name.trim()
+              : draft.detectedName.trim(),
           quantity: draft.quantity,
           unit: draft.unit.trim().isEmpty ? 'pcs' : draft.unit.trim(),
           price: draft.price,
@@ -460,7 +462,7 @@ class InventoryProvider extends ChangeNotifier {
       _aiService.parseStockNaturalLanguage(
         baseUrl: _backendUrl,
         text: text,
-        inventory: _items,
+        items: _items,
         categories: _categories,
       );
 
@@ -475,7 +477,7 @@ class InventoryProvider extends ChangeNotifier {
       if (!action.selected || action.quantity <= 0) continue;
 
       final existing = findMatchingItem(
-        matchedItemId: action.matchedItemId,
+        itemId: action.itemId,
         name: action.name,
       );
 
@@ -490,7 +492,10 @@ class InventoryProvider extends ChangeNotifier {
             note: action.note ?? rawText,
           );
         } else {
-          final category = resolveCategory(action.category);
+          final category = resolveCategory(
+            categoryId: action.categoryId,
+            categoryName: action.category,
+          );
           await _db.insertItem(
             Item(
               name: action.name.trim(),
@@ -498,7 +503,7 @@ class InventoryProvider extends ChangeNotifier {
               category: category.name,
               quantity: action.quantity,
               unit: action.unit.trim().isEmpty ? 'pcs' : action.unit.trim(),
-              minimumStock: 1,
+              minimumStock: action.minimumStock > 0 ? action.minimumStock : 1,
             ),
             expiryDate: action.expiryDate,
             source: StockTransaction.sourceAi,
@@ -532,7 +537,6 @@ class InventoryProvider extends ChangeNotifier {
         );
         applied++;
       }
-      // Refresh local cache between sequential actions referencing the same item
       _items = await _db.getItems();
     }
 
@@ -545,12 +549,18 @@ class InventoryProvider extends ChangeNotifier {
 
   // ------------------------------------------------ AI Feature 3: Usage Log
 
-  Future<List<ParsedUsageItem>> parseUsageNaturalLanguage(String text) =>
-      _aiService.parseUsageNaturalLanguage(
-        baseUrl: _backendUrl,
-        text: text,
-        inventory: _items,
-      );
+  Future<List<ParsedUsageItem>> parseUsageNaturalLanguage(
+    String text, {
+    List<Item>? availableItems,
+  }) {
+    final pool = availableItems ??
+        _items.where((i) => i.id != null && i.quantity > 0).toList();
+    return _aiService.parseUsageNaturalLanguage(
+      baseUrl: _backendUrl,
+      text: text,
+      availableItems: pool,
+    );
+  }
 
   Future<({int applied, List<String> warnings})> applyUsageItems(
     List<ParsedUsageItem> usageItems, {
@@ -564,7 +574,7 @@ class InventoryProvider extends ChangeNotifier {
       if (!usage.selected || usage.usedQuantity <= 0) continue;
 
       final existing = findMatchingItem(
-        matchedItemId: usage.matchedItemId,
+        itemId: usage.itemId,
         name: usage.name,
       );
       if (existing?.id == null) {
@@ -619,32 +629,25 @@ class InventoryProvider extends ChangeNotifier {
     notifyListeners();
 
     try {
-      final usageStats = await _db.getUsageStats(days: 30);
-      final pendingNames = pendingShopping.map((s) => s.name).toList();
-      final payload = _items
-          .where((i) => i.id != null)
-          .map((i) {
-            final stat = usageStats[i.id!];
-            return {
-              'id': i.id,
-              'name': i.name,
-              'category': i.category,
-              'unit': i.unit,
-              'quantity': i.quantity,
-              'minimum_stock': i.minimumStock,
-              if (i.nearestExpiryDate != null)
-                'nearest_expiry_date':
-                    i.nearestExpiryDate!.toIso8601String().split('T').first,
-              'used_last_30_days': stat?.totalUsed ?? 0.0,
-              'days_observed': stat?.daysObserved ?? 30,
-            };
-          })
+      final expiringBatches = await _db.getExpiringBatches(withinDays: 7);
+      final usageMap = await _db.getUsageStats(days: 30);
+      final usageStats = usageMap.entries
+          .map(
+            (e) => {
+              'item_id': e.key,
+              'used_last_30_days': e.value.totalUsed,
+              'tx_count_last_30_days': e.value.txCount,
+              'days_observed': e.value.daysObserved,
+            },
+          )
           .toList();
 
       _restockSuggestions = await _aiService.fetchRestockSuggestions(
         baseUrl: _backendUrl,
-        inventoryWithUsage: payload,
-        existingShoppingNames: pendingNames,
+        items: _items,
+        expiringBatches: expiringBatches,
+        usageStats: usageStats,
+        shoppingList: pendingShopping,
       );
     } catch (e) {
       _suggestionsError = e.toString();
@@ -656,10 +659,22 @@ class InventoryProvider extends ChangeNotifier {
   }
 
   Future<List<RestockSuggestion>> _computeLocalRestockFallback() async {
+    final expiringBatches = await _db.getExpiringBatches(withinDays: 3);
+    final earliestExpByItem = <int, DateTime>{};
+    for (final b in expiringBatches) {
+      final exp = b.expiryDate;
+      if (exp == null) continue;
+      final existing = earliestExpByItem[b.itemId];
+      if (existing == null || exp.isBefore(existing)) {
+        earliestExpByItem[b.itemId] = exp;
+      }
+    }
+
     final usageStats = await _db.getUsageStats(days: 30);
     final pendingNames =
         pendingShopping.map((s) => s.name.trim().toLowerCase()).toSet();
     final now = DateTime.now();
+    final today = DateTime(now.year, now.month, now.day);
     final results = <RestockSuggestion>[];
 
     for (final item in _items) {
@@ -675,14 +690,20 @@ class InventoryProvider extends ChangeNotifier {
           : 0.0;
       final daysLeft =
           burnRate > 0 && item.quantity > 0 ? item.quantity / burnRate : null;
-      final daysToExp = item.nearestExpiryDate?.difference(now).inDays;
+
+      final expDate = earliestExpByItem[item.id!] ?? item.nearestExpiryDate;
+      final daysToExp = expDate != null
+          ? DateTime(expDate.year, expDate.month, expDate.day)
+              .difference(today)
+              .inDays
+          : null;
 
       String? reason;
       var priority = 'medium';
       if (item.quantity <= 0) {
         reason = 'Out of stock';
         priority = 'high';
-      } else if (daysToExp != null && daysToExp <= 0) {
+      } else if (daysToExp != null && daysToExp < 0) {
         reason = 'Current batch expired';
         priority = 'high';
       } else if (daysLeft != null && daysLeft <= 3) {
@@ -694,19 +715,19 @@ class InventoryProvider extends ChangeNotifier {
             'Low stock • ${StockService.formatQuantity(item.quantity)} ${item.unit} left';
         priority = 'medium';
       } else if (daysToExp != null && daysToExp <= 3) {
-        reason = 'Batch expiring in ${daysToExp}d';
+        reason = 'Expiring soon • restock fresh';
         priority = 'medium';
       }
 
       if (reason != null) {
-        final target = (item.minimumStock * 2).clamp(1.0, double.infinity);
-        final diff = (target - item.quantity).clamp(1.0, double.infinity);
+        final diff = item.minimumStock - item.quantity;
+        final qty = diff > 0 ? diff : 1.0;
         results.add(
           RestockSuggestion(
-            itemId: item.id,
+            itemId: item.id!,
             name: item.name,
             reason: reason,
-            suggestedQuantity: diff.ceilToDouble(),
+            suggestedQuantity: double.parse(qty.toStringAsFixed(3)),
             unit: item.unit,
             priority: priority,
           ),
@@ -723,33 +744,26 @@ class InventoryProvider extends ChangeNotifier {
 
   Future<bool> acceptRestockSuggestion(RestockSuggestion suggestion) async {
     final matched = findMatchingItem(
-      matchedItemId: suggestion.itemId,
+      itemId: suggestion.itemId,
       name: suggestion.name,
     );
-    if (matched?.id != null && isInShoppingList(matched!.id)) {
-      _restockSuggestions.removeWhere(
-        (s) => s.itemId == suggestion.itemId && s.name == suggestion.name,
-      );
+    final resolvedId = matched?.id ?? suggestion.itemId;
+    if (resolvedId > 0 && isInShoppingList(resolvedId)) {
+      _restockSuggestions.removeWhere((s) => s.itemId == suggestion.itemId);
       notifyListeners();
       return false;
     }
 
     await _db.insertShoppingItem(
       ShoppingItem(
-        itemId: matched?.id ?? suggestion.itemId,
+        itemId: resolvedId > 0 ? resolvedId : null,
         name: suggestion.name.trim(),
         quantity: suggestion.suggestedQuantity,
         unit: suggestion.unit.trim().isEmpty ? 'pcs' : suggestion.unit.trim(),
       ),
     );
-    _restockSuggestions.removeWhere(
-      (s) => s.itemId == suggestion.itemId && s.name == suggestion.name,
-    );
+    _restockSuggestions.removeWhere((s) => s.itemId == suggestion.itemId);
     await _reload();
     return true;
   }
-=======
-    return receiptId;
-  }
->>>>>>> 315117f8b5d8edfa99e119e6ce0941fa3e2c1bf6
 }

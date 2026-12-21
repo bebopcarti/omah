@@ -13,11 +13,12 @@ from .config import (
     is_gemini_configured,
 )
 from .schemas import (
+    AppCategoryPayload,
+    AppItemPayload,
     GeminiReceiptSchema,
     GeminiRestockSchema,
     GeminiStockActionsSchema,
     GeminiUsageItemsSchema,
-    InventoryContextItem,
     ItemBarang,
     NaturalLanguageStockRequest,
     NaturalLanguageStockResponse,
@@ -34,6 +35,13 @@ from .schemas import (
 
 logger = logging.getLogger(__name__)
 T = TypeVar("T", bound=BaseModel)
+
+
+def _default_app_categories() -> list[AppCategoryPayload]:
+    return [
+        AppCategoryPayload(id=idx + 1, name=name)
+        for idx, name in enumerate(DEFAULT_CATEGORIES)
+    ]
 
 
 def _get_client() -> Any:
@@ -74,24 +82,33 @@ def _generate_structured(contents: Any, schema: type[T]) -> Optional[T]:
     return schema.model_validate_json(raw_text)
 
 
-def _validate_matched_id(
-    matched_id: Optional[int],
-    inventory_items: list[InventoryContextItem],
-) -> Optional[int]:
-    if matched_id is None:
+def _validate_item_id(
+    item_id: Optional[int],
+    items: list[AppItemPayload],
+) -> Optional[AppItemPayload]:
+    if item_id is None:
         return None
-    valid_ids = {item.id for item in inventory_items}
-    return matched_id if matched_id in valid_ids else None
+    for item in items:
+        if item.id == item_id:
+            return item
+    return None
 
 
-def _normalize_category(category: Optional[str], allowed: list[str]) -> str:
-    categories = allowed or DEFAULT_CATEGORIES
-    if category:
-        lowered = category.strip().lower()
-        for cat in categories:
-            if cat.lower() == lowered:
+def _resolve_category(
+    category_id: Optional[int],
+    category_name: Optional[str],
+    categories: list[AppCategoryPayload],
+) -> AppCategoryPayload:
+    cats = categories or _default_app_categories()
+    if category_id is not None:
+        for cat in cats:
+            if cat.id == category_id:
                 return cat
-        # Common semantic aliases
+    if category_name:
+        lowered = category_name.strip().lower()
+        for cat in cats:
+            if cat.name.lower() == lowered:
+                return cat
         alias_map = {
             "food": "Food & Beverages",
             "dairy": "Food & Beverages",
@@ -112,20 +129,25 @@ def _normalize_category(category: Optional[str], allowed: list[str]) -> str:
         }
         for key, target in alias_map.items():
             if key in lowered:
-                for cat in categories:
-                    if cat.lower() == target.lower():
+                for cat in cats:
+                    if cat.name.lower() == target.lower():
                         return cat
-    for cat in categories:
-        if cat.lower() == "essentials":
+    for cat in cats:
+        if cat.name.lower() == "essentials":
             return cat
-    return categories[0]
+    return cats[0]
 
 
 def _parse_iso_or_receipt_date(raw: Optional[str]) -> Optional[str]:
     if not raw:
         return None
     cleaned = raw.strip()
-    for fmt in ("%Y-%m-%d", "%d/%m/%Y", "%d-%m-%Y", "%d.%m.%Y", "%d/%m/%y", "%d-%m-%y", "%d.%m.%y"):
+    if len(cleaned) >= 10:
+        try:
+            return date.fromisoformat(cleaned[:10]).isoformat()
+        except ValueError:
+            pass
+    for fmt in ("%d/%m/%Y", "%d-%m-%Y", "%d.%m.%Y", "%d/%m/%y", "%d-%m-%y", "%d.%m.%y"):
         try:
             return datetime.strptime(cleaned, fmt).date().isoformat()
         except ValueError:
@@ -133,17 +155,20 @@ def _parse_iso_or_receipt_date(raw: Optional[str]) -> Optional[str]:
     return None
 
 
-def _infer_category_heuristic(name: str, allowed: list[str]) -> str:
+def _infer_category_heuristic(
+    name: str,
+    categories: list[AppCategoryPayload],
+) -> AppCategoryPayload:
     low = name.lower()
     if any(k in low for k in ("sabun cuci", "detergen", "deterjen", "pewangi", "pel", "sunlight", "rinso", "soklin", "clean", "dish")):
-        return _normalize_category("Cleaning", allowed)
+        return _resolve_category(None, "Cleaning", categories)
     if any(k in low for k in ("shampoo", "sampo", "odol", "pasta gigi", "sabun mandi", "tisu", "tissue", "sikat gigi", "bath", "toothpaste")):
-        return _normalize_category("Bathroom", allowed)
+        return _resolve_category(None, "Bathroom", categories)
     if any(k in low for k in ("minyak", "oil", "kecap", "garam", "gula", "bumbu", "tepung", "gas", "saus", "saos", "cook")):
-        return _normalize_category("Kitchen", allowed)
+        return _resolve_category(None, "Kitchen", categories)
     if any(k in low for k in ("susu", "milk", "telur", "egg", "beras", "rice", "roti", "bread", "mie", "indomie", "kopi", "teh", "air", "aqua", "ayam", "ikan", "sayur", "buah", "yogurt", "keju")):
-        return _normalize_category("Food & Beverages", allowed)
-    return _normalize_category("Essentials", allowed)
+        return _resolve_category(None, "Food & Beverages", categories)
+    return _resolve_category(None, "Essentials", categories)
 
 
 def _default_shelf_life_days(name: str, category: str) -> int:
@@ -183,18 +208,18 @@ def _infer_unit_from_name(name: str) -> str:
 
 def _fuzzy_match_inventory(
     name: str,
-    inventory_items: list[InventoryContextItem],
-) -> Optional[InventoryContextItem]:
-    if not inventory_items:
+    items: list[AppItemPayload],
+) -> Optional[AppItemPayload]:
+    if not items:
         return None
     norm = re.sub(r"[^a-z0-9\s]", " ", name.lower()).strip()
     tokens = {t for t in norm.split() if len(t) >= 2}
     if not tokens:
         return None
 
-    best_item: Optional[InventoryContextItem] = None
+    best_item: Optional[AppItemPayload] = None
     best_score = 0.0
-    for item in inventory_items:
+    for item in items:
         inv_norm = re.sub(r"[^a-z0-9\s]", " ", item.name.lower()).strip()
         if inv_norm == norm:
             return item
@@ -238,10 +263,10 @@ def enrich_receipt(
     ocr_date: Optional[str],
     ocr_items: list[ItemBarang],
     raw_text: str,
-    inventory_items: list[InventoryContextItem],
-    categories: list[str],
+    items: list[AppItemPayload],
+    categories: list[AppCategoryPayload],
 ) -> ReceiptScanResponse:
-    allowed_categories = categories or DEFAULT_CATEGORIES
+    app_categories = categories or _default_app_categories()
     today_str = date.today().isoformat()
     base_purchase_iso = _parse_iso_or_receipt_date(ocr_date) or today_str
 
@@ -250,22 +275,23 @@ def enrich_receipt(
             from google.genai import types
 
             prompt = (
-                "You are an intelligent household inventory assistant for the OmahSaya Android app.\n"
+                "You are an intelligent household inventory assistant for the OmahSaya Flutter Android app.\n"
                 f"Today's date is {today_str}.\n"
                 "Analyze the attached receipt image together with the local RapidOCR extraction below.\n"
                 f"RapidOCR raw text:\n{raw_text or '(not available)'}\n\n"
                 f"RapidOCR parsed items JSON:\n{json.dumps([i.model_dump() for i in ocr_items], ensure_ascii=False)}\n"
                 f"RapidOCR detected date: {ocr_date}\n\n"
-                f"Allowed categories (choose strictly one per item): {json.dumps(allowed_categories)}\n"
-                f"Existing household inventory JSON:\n"
-                f"{json.dumps([i.model_dump(include={'id', 'name', 'category', 'unit'}) for i in inventory_items], ensure_ascii=False)}\n\n"
+                f"App SQLite categories (choose strictly one id+name per item):\n"
+                f"{json.dumps([c.model_dump() for c in app_categories], ensure_ascii=False)}\n\n"
+                f"App SQLite existing items:\n"
+                f"{json.dumps([i.model_dump(include={'id', 'name', 'category_id', 'category', 'unit', 'minimum_stock'}) for i in items], ensure_ascii=False)}\n\n"
                 "Rules:\n"
                 "1. Extract ONLY actual purchased household products (ignore store headers, addresses, cashier, subtotal, total, tax/PPN, discounts, cash/change).\n"
-                "2. Keep `detected_name` close to the receipt text and expand cryptic Indonesian/English abbreviations into a clean, human-readable `normalized_name`.\n"
-                "3. If a product matches an item in Existing household inventory, set `matched_item_id` to its exact `id` and align `unit` when compatible; otherwise set `matched_item_id` to null.\n"
+                "2. Keep `detected_name` close to the receipt text (for SQLite receipt_lines.detected_name) and expand Indonesian/English receipt abbreviations into a clean `name` (for SQLite items.name).\n"
+                "3. If a product matches an item in App SQLite existing items, set `item_id` to its exact `id`, reuse its `name`, `category_id`, `category`, and align `unit` when compatible; otherwise set `item_id` to null.\n"
                 "4. Set `purchase_date` as ISO YYYY-MM-DD (or today if unreadable).\n"
-                "5. Estimate realistic household shelf life in `estimated_expiry_days` (integer > 0) and compute `estimated_expiry_date` (YYYY-MM-DD) from `purchase_date`.\n"
-                "6. `quantity` must be positive (> 0). `price` should be total line price in IDR as float or null."
+                "5. Estimate realistic household shelf life in `estimated_expiry_days` (integer > 0) and compute `expiry_date` (YYYY-MM-DD) from `purchase_date`.\n"
+                "6. `quantity` must be > 0, `minimum_stock` defaults to 1.0, `price` is line total in IDR as float or null."
             )
             contents = [
                 types.Part.from_bytes(data=image_bytes, mime_type=mime_type),
@@ -276,29 +302,36 @@ def enrich_receipt(
                 purchase_iso = _parse_iso_or_receipt_date(ai_res.purchase_date) or base_purchase_iso
                 base_dt = date.fromisoformat(purchase_iso)
                 cleaned_items: list[ScannedReceiptItem] = []
-                for item in ai_res.items:
-                    if item.quantity <= 0 or not item.normalized_name.strip():
+                for entry in ai_res.items:
+                    if entry.quantity <= 0 or not entry.name.strip():
                         continue
-                    cat = _normalize_category(item.category, allowed_categories)
-                    matched_id = _validate_matched_id(item.matched_item_id, inventory_items)
-                    exp_days = item.estimated_expiry_days
-                    exp_date = _parse_iso_or_receipt_date(item.estimated_expiry_date)
+                    matched = _validate_item_id(entry.item_id, items)
+                    resolved_cat = _resolve_category(
+                        matched.category_id if matched else entry.category_id,
+                        matched.category if matched else entry.category,
+                        app_categories,
+                    )
+                    exp_days = entry.estimated_expiry_days
+                    exp_date = _parse_iso_or_receipt_date(entry.expiry_date)
                     if exp_date is None and exp_days and exp_days > 0:
                         exp_date = (base_dt + timedelta(days=exp_days)).isoformat()
                     elif exp_date is None:
-                        exp_days = _default_shelf_life_days(item.normalized_name, cat)
+                        exp_days = _default_shelf_life_days(entry.name, resolved_cat.name)
                         exp_date = (base_dt + timedelta(days=exp_days)).isoformat()
+
                     cleaned_items.append(
                         ScannedReceiptItem(
-                            detected_name=item.detected_name.strip() or item.normalized_name.strip(),
-                            normalized_name=item.normalized_name.strip(),
-                            matched_item_id=matched_id,
-                            quantity=round(item.quantity, 3),
-                            unit=item.unit.strip() or "pcs",
-                            category=cat,
-                            price=item.price,
+                            item_id=matched.id if matched else None,
+                            detected_name=entry.detected_name.strip() or entry.name.strip(),
+                            name=matched.name if matched else entry.name.strip(),
+                            category_id=resolved_cat.id,
+                            category=resolved_cat.name,
+                            quantity=round(entry.quantity, 3),
+                            unit=(entry.unit.strip() or (matched.unit if matched else "pcs")),
+                            minimum_stock=matched.minimum_stock if matched else max(entry.minimum_stock, 1.0),
+                            price=entry.price,
                             estimated_expiry_days=exp_days,
-                            estimated_expiry_date=exp_date,
+                            expiry_date=exp_date,
                         )
                     )
                 return ReceiptScanResponse(
@@ -314,26 +347,28 @@ def enrich_receipt(
     base_dt = date.fromisoformat(base_purchase_iso)
     fallback_items: list[ScannedReceiptItem] = []
     for ocr_item in ocr_items:
-        matched = _fuzzy_match_inventory(ocr_item.nama_barang, inventory_items)
-        category = (
-            _normalize_category(matched.category, allowed_categories)
+        matched = _fuzzy_match_inventory(ocr_item.nama_barang, items)
+        resolved_cat = (
+            _resolve_category(matched.category_id, matched.category, app_categories)
             if matched
-            else _infer_category_heuristic(ocr_item.nama_barang, allowed_categories)
+            else _infer_category_heuristic(ocr_item.nama_barang, app_categories)
         )
         unit = matched.unit if matched else _infer_unit_from_name(ocr_item.nama_barang)
-        exp_days = _default_shelf_life_days(ocr_item.nama_barang, category)
+        exp_days = _default_shelf_life_days(ocr_item.nama_barang, resolved_cat.name)
         exp_date = (base_dt + timedelta(days=exp_days)).isoformat()
         fallback_items.append(
             ScannedReceiptItem(
+                item_id=matched.id if matched else None,
                 detected_name=ocr_item.nama_barang,
-                normalized_name=matched.name if matched else ocr_item.nama_barang.title(),
-                matched_item_id=matched.id if matched else None,
+                name=matched.name if matched else ocr_item.nama_barang.title(),
+                category_id=resolved_cat.id,
+                category=resolved_cat.name,
                 quantity=float(max(ocr_item.jumlah_barang, 1)),
                 unit=unit,
-                category=category,
+                minimum_stock=matched.minimum_stock if matched else 1.0,
                 price=float(ocr_item.harga_terdeteksi) if ocr_item.harga_terdeteksi else None,
                 estimated_expiry_days=exp_days,
-                estimated_expiry_date=exp_date,
+                expiry_date=exp_date,
             )
         )
 
@@ -347,15 +382,15 @@ def enrich_receipt(
 
 # ------------------------------------------------- 2. Natural Language Stock
 def _fallback_parse_stock_nl(req: NaturalLanguageStockRequest) -> NaturalLanguageStockResponse:
-    allowed_categories = req.categories or DEFAULT_CATEGORIES
+    app_categories = req.categories or _default_app_categories()
     clauses = re.split(r"(?:\band\b|\bdan\b|,|&|;|\+)", req.text, flags=re.IGNORECASE)
     actions: list[ParsedStockActionSchema] = []
     current_type = "IN"
 
-    out_verbs = re.compile(r"\b(use|used|pakai|dipakai|habis|masak|minum|consumed|spent|kurang|keluar)\b", re.IGNORECASE)
-    in_verbs = re.compile(r"\b(buy|bought|beli|dibeli|restock|add|added|tambah|got|dapat|masuk)\b", re.IGNORECASE)
+    out_verbs = re.compile(r"\b(use|used|using|consume|consumed|finish|finished|pakai|dipakai|terpakai|habis|masak|minum|kurang|keluar)\b", re.IGNORECASE)
+    in_verbs = re.compile(r"\b(buy|bought|beli|dibeli|restock|add|added|tambah|get|got|dapat|masuk)\b", re.IGNORECASE)
     qty_pattern = re.compile(
-        r"(?P<qty>\d+(?:[.,]\d+)?)\s*(?P<unit>kg|kilo|g|gr|gram|ml|l|liter|ltr|pcs|pc|pack|packs|pouch|bottle|botol|carton|cartons|kotak|box|tray|loaf|butir|buah|item|kaleng)?\s+(?:of\s+)?(?P<name>[A-Za-z][A-Za-z0-9\s\-]{1,40})",
+        r"(?P<qty>\d+(?:[.,]\d+)?)\s*(?P<unit>kg|kilo|g|gr|gram|ml|l|liter|ltr|pcs|pc|pack|packs|pouch|bottle|botol|carton|cartons|kotak|box|tray|loaf|butir|buah|item|bungkus|kaleng)?\s+(?:of\s+)?(?P<name>[A-Za-z][A-Za-z0-9\s\-]{1,40})",
         re.IGNORECASE,
     )
 
@@ -377,28 +412,34 @@ def _fallback_parse_stock_nl(req: NaturalLanguageStockRequest) -> NaturalLanguag
         if not name or qty <= 0:
             continue
 
-        matched = _fuzzy_match_inventory(name, req.inventory_items)
+        matched = _fuzzy_match_inventory(name, req.items)
         if matched:
             qty, unit = _convert_unit_if_compatible(qty, unit, matched.unit)
-            cat = _normalize_category(matched.category, allowed_categories)
+            resolved_cat = _resolve_category(matched.category_id, matched.category, app_categories)
             display_name = matched.name
+            if current_type == "OUT":
+                if matched.quantity <= 0:
+                    continue
+                qty = round(min(qty, matched.quantity), 3)
         else:
-            cat = _infer_category_heuristic(name, allowed_categories)
+            resolved_cat = _infer_category_heuristic(name, app_categories)
             display_name = name.title()
 
         exp_date = None
         if current_type == "IN":
-            exp_date = (date.today() + timedelta(days=_default_shelf_life_days(display_name, cat))).isoformat()
+            exp_date = (date.today() + timedelta(days=_default_shelf_life_days(display_name, resolved_cat.name))).isoformat()
 
         actions.append(
             ParsedStockActionSchema(
                 type="IN" if current_type == "IN" else "OUT",
+                item_id=matched.id if matched else None,
                 name=display_name,
-                matched_item_id=matched.id if matched else None,
+                category_id=resolved_cat.id,
+                category=resolved_cat.name,
                 quantity=round(qty, 3),
                 unit=unit,
-                category=cat,
-                estimated_expiry_date=exp_date,
+                minimum_stock=matched.minimum_stock if matched else 1.0,
+                expiry_date=exp_date,
                 note=req.text.strip(),
             )
         )
@@ -407,25 +448,25 @@ def _fallback_parse_stock_nl(req: NaturalLanguageStockRequest) -> NaturalLanguag
 
 
 def parse_stock_nl(req: NaturalLanguageStockRequest) -> NaturalLanguageStockResponse:
-    allowed_categories = req.categories or DEFAULT_CATEGORIES
+    app_categories = req.categories or _default_app_categories()
     today_str = date.today().isoformat()
 
     if is_gemini_configured():
         try:
             prompt = (
-                "You are an AI stock logger for the OmahSaya household inventory Android app.\n"
+                "You are an AI stock logger for the OmahSaya Flutter household inventory app.\n"
                 f"Today's date is {today_str}.\n"
                 f"User input: \"{req.text}\"\n"
-                f"Allowed categories: {json.dumps(allowed_categories)}\n"
-                f"Existing inventory JSON:\n"
-                f"{json.dumps([i.model_dump(include={'id', 'name', 'category', 'unit', 'quantity'}) for i in req.inventory_items], ensure_ascii=False)}\n\n"
+                f"App SQLite categories:\n{json.dumps([c.model_dump() for c in app_categories], ensure_ascii=False)}\n"
+                f"App SQLite existing items:\n"
+                f"{json.dumps([i.model_dump(include={'id', 'name', 'category_id', 'category', 'unit', 'quantity', 'minimum_stock'}) for i in req.items], ensure_ascii=False)}\n\n"
                 "Rules:\n"
                 "1. Support Indonesian, English, or mixed casual sentences.\n"
-                "2. Classify each item action as `IN` (buying, restocking, adding) or `OUT` (using, cooking, consuming, running out).\n"
+                "2. Classify each action as `IN` (buying/restocking/adding) or `OUT` (using/cooking/consuming/running out).\n"
                 "3. Split compound sentences into separate actions.\n"
-                "4. Match `matched_item_id` to an existing inventory item when referring to the same product. If matched, convert compatible units (e.g., 500ml -> 0.5 L, 500g -> 0.5 kg) into the matched item's `unit`!\n"
-                "5. Pick `category` strictly from Allowed categories.\n"
-                "6. For `IN` actions, estimate `estimated_expiry_date` as YYYY-MM-DD based on typical household shelf life; for `OUT` actions set `estimated_expiry_date` to null."
+                "4. Match `item_id` to an existing item in App SQLite existing items when referring to the same product. If matched, reuse its `name`, `category_id`, `category`, and convert compatible units (e.g., 500ml -> 0.5 L/liter, 500g -> 0.5 kg) into the item's `unit`!\n"
+                "5. For new `IN` items not in existing items, set `item_id` to null and choose `category_id` + `category` strictly from App SQLite categories.\n"
+                "6. For `IN` actions, estimate `expiry_date` (YYYY-MM-DD); for `OUT` actions set `expiry_date` to null."
             )
             ai_res = _generate_structured(prompt, GeminiStockActionsSchema)
             if ai_res is not None:
@@ -433,17 +474,27 @@ def parse_stock_nl(req: NaturalLanguageStockRequest) -> NaturalLanguageStockResp
                 for act in ai_res.actions:
                     if act.quantity <= 0 or not act.name.strip():
                         continue
-                    matched_id = _validate_matched_id(act.matched_item_id, req.inventory_items)
+                    matched = _validate_item_id(act.item_id, req.items)
+                    resolved_cat = _resolve_category(
+                        matched.category_id if matched else act.category_id,
+                        matched.category if matched else act.category,
+                        app_categories,
+                    )
+                    qty = round(act.quantity, 3)
+                    if act.type == "OUT" and matched is not None and matched.quantity > 0:
+                        qty = round(min(qty, matched.quantity), 3)
                     cleaned.append(
                         ParsedStockActionSchema(
                             type=act.type,
-                            name=act.name.strip(),
-                            matched_item_id=matched_id,
-                            quantity=round(act.quantity, 3),
-                            unit=act.unit.strip() or "pcs",
-                            category=_normalize_category(act.category, allowed_categories),
-                            estimated_expiry_date=(
-                                _parse_iso_or_receipt_date(act.estimated_expiry_date)
+                            item_id=matched.id if matched else None,
+                            name=matched.name if matched else act.name.strip(),
+                            category_id=resolved_cat.id,
+                            category=resolved_cat.name,
+                            quantity=qty,
+                            unit=(matched.unit if matched else act.unit.strip() or "pcs"),
+                            minimum_stock=matched.minimum_stock if matched else max(act.minimum_stock, 1.0),
+                            expiry_date=(
+                                _parse_iso_or_receipt_date(act.expiry_date)
                                 if act.type == "IN"
                                 else None
                             ),
@@ -459,51 +510,61 @@ def parse_stock_nl(req: NaturalLanguageStockRequest) -> NaturalLanguageStockResp
 
 # ---------------------------------------------------- 3. Daily Usage AI Text
 def parse_usage_nl(req: UsageParseRequest) -> UsageParseResponse:
+    available = [i for i in req.available_items if i.quantity > 0]
+    if not available:
+        return UsageParseResponse(items=[], ai_powered=is_gemini_configured())
+
     if is_gemini_configured():
         try:
             prompt = (
-                "You are a daily household consumption parser for OmahSaya.\n"
+                "You are a daily household consumption parser for the OmahSaya Flutter app.\n"
                 f"User usage note: \"{req.text}\"\n"
-                f"Existing inventory JSON:\n"
-                f"{json.dumps([i.model_dump(include={'id', 'name', 'category', 'unit', 'quantity'}) for i in req.inventory_items], ensure_ascii=False)}\n\n"
+                f"Available items in app SQLite inventory (quantity > 0):\n"
+                f"{json.dumps([i.model_dump(include={'id', 'name', 'category', 'unit', 'quantity'}) for i in available], ensure_ascii=False)}\n\n"
                 "Rules:\n"
-                "1. Extract every item consumed or used (Indonesian, English, or mixed).\n"
-                "2. Match `matched_item_id` strictly to an item in Existing inventory when referring to the same product; otherwise null.\n"
-                "3. When matched, convert compatible units (e.g., 200ml -> 0.2 L, 250g -> 0.25 kg) to match the inventory item's `unit`.\n"
-                "4. `used_quantity` must be > 0."
+                "1. Extract every consumed/used item (Indonesian, English, or mixed) that matches an item in Available items.\n"
+                "2. Set `item_id` strictly to the matching item's `id`, `name` to its exact `name`, and `unit` to its exact `unit`.\n"
+                "3. Convert compatible units (e.g., 200ml -> 0.2 L/liter, 250g/gr -> 0.25 kg) to match the item's `unit`.\n"
+                "4. `used_quantity` must be > 0 and <= the item's available `quantity`."
             )
             ai_res = _generate_structured(prompt, GeminiUsageItemsSchema)
             if ai_res is not None:
-                cleaned = [
-                    ParsedUsageItemSchema(
-                        name=u.name.strip(),
-                        matched_item_id=_validate_matched_id(u.matched_item_id, req.inventory_items),
-                        used_quantity=round(u.used_quantity, 3),
-                        unit=u.unit.strip() or "pcs",
+                cleaned: list[ParsedUsageItemSchema] = []
+                for u in ai_res.items:
+                    matched = _validate_item_id(u.item_id, available)
+                    if matched is None or u.used_quantity <= 0:
+                        continue
+                    capped = round(min(u.used_quantity, matched.quantity), 3)
+                    if capped <= 0:
+                        continue
+                    cleaned.append(
+                        ParsedUsageItemSchema(
+                            item_id=matched.id,
+                            name=matched.name,
+                            used_quantity=capped,
+                            unit=matched.unit,
+                        )
                     )
-                    for u in ai_res.items
-                    if u.used_quantity > 0 and u.name.strip()
-                ]
                 return UsageParseResponse(items=cleaned, ai_powered=True)
         except Exception as exc:
             logger.warning("Gemini usage NL parse failed, using fallback parser: %s", exc)
 
-    # Fallback reuses stock NL parser forced to OUT
     nl_res = _fallback_parse_stock_nl(
         NaturalLanguageStockRequest(
             text=f"use {req.text}",
-            inventory_items=req.inventory_items,
+            items=available,
         )
     )
     return UsageParseResponse(
         items=[
             ParsedUsageItemSchema(
+                item_id=act.item_id,
                 name=act.name,
-                matched_item_id=act.matched_item_id,
                 used_quantity=act.quantity,
                 unit=act.unit,
             )
             for act in nl_res.actions
+            if act.item_id is not None
         ],
         ai_powered=False,
     )
@@ -511,25 +572,47 @@ def parse_usage_nl(req: UsageParseRequest) -> UsageParseResponse:
 
 # ------------------------------------------------------- 4. Suggested Restock
 def _build_restock_candidates(req: RestockSuggestRequest) -> list[dict[str, Any]]:
-    existing_names = {n.strip().lower() for n in req.existing_shopping_names if n.strip()}
+    pending_ids = {
+        s.item_id for s in req.shopping_list if not s.is_purchased and s.item_id is not None
+    }
+    pending_names = {
+        s.name.strip().lower() for s in req.shopping_list if not s.is_purchased and s.name.strip()
+    }
+    usage_by_item = {u.item_id: u for u in req.usage_stats}
+
+    earliest_exp_by_item: dict[int, date] = {}
+    for batch in req.expiring_batches:
+        if batch.quantity_remaining <= 0 or not batch.expiry_date:
+            continue
+        parsed = _parse_iso_or_receipt_date(batch.expiry_date)
+        if not parsed:
+            continue
+        dt = date.fromisoformat(parsed)
+        prev = earliest_exp_by_item.get(batch.item_id)
+        if prev is None or dt < prev:
+            earliest_exp_by_item[batch.item_id] = dt
+
     today = date.today()
     candidates: list[dict[str, Any]] = []
 
-    for item in req.inventory_items:
-        if item.name.strip().lower() in existing_names:
+    for item in req.items:
+        if item.id in pending_ids or item.name.strip().lower() in pending_names:
             continue
 
-        days_obs = max(item.days_observed, 1)
-        burn_rate = item.used_last_30_days / days_obs if item.used_last_30_days > 0 else 0.0
+        stat = usage_by_item.get(item.id)
+        used_30d = stat.used_last_30_days if stat else 0.0
+        days_obs = max(stat.days_observed, 1) if stat else 30
+        burn_rate = used_30d / days_obs if used_30d > 0 else 0.0
         days_left: Optional[float] = None
         if burn_rate > 0 and item.quantity > 0:
             days_left = round(item.quantity / burn_rate, 1)
 
-        days_to_expiry: Optional[int] = None
-        if item.nearest_expiry_date:
-            parsed_exp = _parse_iso_or_receipt_date(item.nearest_expiry_date[:10])
-            if parsed_exp:
-                days_to_expiry = (date.fromisoformat(parsed_exp) - today).days
+        exp_dt = earliest_exp_by_item.get(item.id)
+        if exp_dt is None and item.nearest_expiry_date:
+            parsed = _parse_iso_or_receipt_date(item.nearest_expiry_date)
+            if parsed:
+                exp_dt = date.fromisoformat(parsed)
+        days_to_expiry = (exp_dt - today).days if exp_dt is not None else None
 
         needs_attention = (
             item.quantity <= 0
@@ -584,7 +667,11 @@ def _fallback_suggest_restock(candidates: list[dict[str, Any]]) -> RestockSugges
             reason = f"Low stock • {rem} {c['unit']} left"
             priority = "medium"
         elif days_exp is not None and days_exp <= 3:
-            reason = f"Batch expiring in {days_exp} day{'s' if days_exp != 1 else ''}"
+            reason = (
+                "Expiring today • restock fresh"
+                if days_exp == 0
+                else f"Expiring in {days_exp}d • restock fresh"
+            )
             priority = "medium"
         else:
             d = max(1, int(round(days_left or 5)))
@@ -608,7 +695,7 @@ def _fallback_suggest_restock(candidates: list[dict[str, Any]]) -> RestockSugges
 
 
 def suggest_restock(req: RestockSuggestRequest) -> RestockSuggestResponse:
-    if not req.inventory_items:
+    if not req.items:
         return RestockSuggestResponse(suggestions=[], ai_powered=is_gemini_configured())
 
     candidates = _build_restock_candidates(req)
@@ -618,9 +705,9 @@ def suggest_restock(req: RestockSuggestRequest) -> RestockSuggestResponse:
     if is_gemini_configured():
         try:
             prompt = (
-                "You are a smart household shopping planner for OmahSaya.\n"
-                "Based on the inventory items below that need attention (out of stock, low stock, "
-                "high burn rate, or expiring soon), return up to 6 prioritized restock suggestions.\n"
+                "You are a smart household shopping planner for the OmahSaya Flutter app.\n"
+                "Based on the app SQLite inventory items needing attention (out of stock, low stock, "
+                "30-day OUT transaction burn rate, or FEFO batches expiring soon), return up to 6 prioritized restock suggestions.\n"
                 f"Candidate items JSON:\n{json.dumps(candidates, ensure_ascii=False)}\n\n"
                 "Rules:\n"
                 "1. Only suggest items from Candidate items JSON, keeping exact `item_id`, `name`, and `unit`.\n"

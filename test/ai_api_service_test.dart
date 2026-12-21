@@ -5,6 +5,8 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:http/http.dart' as http;
 import 'package:http/testing.dart';
 import 'package:omahsaya/models/item.dart';
+import 'package:omahsaya/models/shopping_item.dart';
+import 'package:omahsaya/models/stock_batch.dart';
 import 'package:omahsaya/services/ai_api_service.dart';
 
 void main() {
@@ -21,8 +23,8 @@ void main() {
     });
   });
 
-  group('AiApiService endpoints', () {
-    final sampleInventory = [
+  group('AiApiService app-driven endpoints', () {
+    final sampleItems = [
       Item(
         id: 1,
         name: 'Telur Ayam',
@@ -69,8 +71,9 @@ void main() {
       expect(health.geminiModel, 'gemini-2.5-flash');
     });
 
-    test('scanReceipt uploads multipart image and parses response', () async {
-      final tmpFile = File('${Directory.systemTemp.path}/test_receipt.jpg');
+    test('scanReceipt uploads image with app SQLite items & categories',
+        () async {
+      final tmpFile = File('${Directory.systemTemp.path}/test_receipt_v2.jpg');
       await tmpFile.writeAsBytes([0xFF, 0xD8, 0xFF, 0xE0, 0x00, 0x10]);
 
       final client = MockClient((req) async {
@@ -83,15 +86,17 @@ void main() {
             'ai_enriched': true,
             'items': [
               {
+                'item_id': 1,
                 'detected_name': 'TELUR AYAM',
-                'normalized_name': 'Telur Ayam',
-                'matched_item_id': 1,
+                'name': 'Telur Ayam',
+                'category_id': 5,
+                'category': 'Food & Beverages',
                 'quantity': 1,
                 'unit': 'tray',
-                'category': 'Food & Beverages',
+                'minimum_stock': 4,
                 'price': 28000,
                 'estimated_expiry_days': 14,
-                'estimated_expiry_date': '2027-01-04',
+                'expiry_date': '2027-01-04',
               },
             ],
           }),
@@ -103,7 +108,7 @@ void main() {
       final res = await service.scanReceipt(
         baseUrl: 'http://10.0.2.2:2323',
         imagePath: tmpFile.path,
-        inventory: sampleInventory,
+        items: sampleItems,
         categories: sampleCategories,
       );
 
@@ -111,28 +116,31 @@ void main() {
       expect(res.aiEnriched, isTrue);
       expect(res.purchaseDate, DateTime(2026, 12, 21));
       expect(res.items.length, 1);
-      expect(res.items.first.matchedItemId, 1);
+      expect(res.items.first.itemId, 1);
+      expect(res.items.first.categoryId, 5);
       expect(res.items.first.expiryDate, DateTime(2027, 1, 4));
     });
 
-    test('parseStockNaturalLanguage sends context and parses IN/OUT', () async {
+    test('parseStockNaturalLanguage sends app items & categories', () async {
       final client = MockClient((req) async {
         expect(req.url.path, '/api/v1/stock/parse-nl');
         final body = jsonDecode(req.body) as Map<String, dynamic>;
         expect(body['text'], 'Use 500ml cooking oil');
-        expect((body['inventory_items'] as List).length, 2);
+        expect((body['items'] as List).length, 2);
+        expect((body['categories'] as List).length, 2);
         return http.Response(
           jsonEncode({
             'ai_powered': true,
             'actions': [
               {
                 'type': 'OUT',
+                'item_id': 2,
                 'name': 'Minyak Goreng',
-                'matched_item_id': 2,
+                'category_id': 1,
+                'category': 'Kitchen',
                 'quantity': 0.5,
                 'unit': 'L',
-                'category': 'Kitchen',
-                'estimated_expiry_date': null,
+                'expiry_date': null,
                 'note': 'Use 500ml cooking oil',
               },
             ],
@@ -145,26 +153,29 @@ void main() {
       final actions = await service.parseStockNaturalLanguage(
         baseUrl: 'http://10.0.2.2:2323',
         text: 'Use 500ml cooking oil',
-        inventory: sampleInventory,
+        items: sampleItems,
         categories: sampleCategories,
       );
 
       expect(actions.length, 1);
       expect(actions.first.type, 'OUT');
-      expect(actions.first.matchedItemId, 2);
+      expect(actions.first.itemId, 2);
+      expect(actions.first.categoryId, 1);
       expect(actions.first.quantity, 0.5);
     });
 
-    test('parseUsageNaturalLanguage parses OUT usage items', () async {
+    test('parseUsageNaturalLanguage sends available_items', () async {
       final client = MockClient((req) async {
         expect(req.url.path, '/api/v1/usage/parse-nl');
+        final body = jsonDecode(req.body) as Map<String, dynamic>;
+        expect((body['available_items'] as List).length, 2);
         return http.Response(
           jsonEncode({
             'ai_powered': true,
             'items': [
               {
+                'item_id': 1,
                 'name': 'Telur Ayam',
-                'matched_item_id': 1,
                 'used_quantity': 3,
                 'unit': 'butir',
               },
@@ -178,17 +189,23 @@ void main() {
       final items = await service.parseUsageNaturalLanguage(
         baseUrl: 'http://10.0.2.2:2323',
         text: 'Used 3 eggs',
-        inventory: sampleInventory,
+        availableItems: sampleItems,
       );
 
       expect(items.length, 1);
-      expect(items.first.matchedItemId, 1);
+      expect(items.first.itemId, 1);
       expect(items.first.usedQuantity, 3);
     });
 
-    test('fetchRestockSuggestions parses prioritized suggestions', () async {
+    test('fetchRestockSuggestions sends items, batches, usage_stats, shopping_list',
+        () async {
       final client = MockClient((req) async {
         expect(req.url.path, '/api/v1/restock/suggest');
+        final body = jsonDecode(req.body) as Map<String, dynamic>;
+        expect((body['items'] as List).length, 2);
+        expect((body['expiring_batches'] as List).length, 1);
+        expect((body['usage_stats'] as List).length, 1);
+        expect((body['shopping_list'] as List).length, 1);
         return http.Response(
           jsonEncode({
             'ai_powered': true,
@@ -210,10 +227,34 @@ void main() {
       final service = AiApiService(client: client);
       final suggestions = await service.fetchRestockSuggestions(
         baseUrl: 'http://10.0.2.2:2323',
-        inventoryWithUsage: const [
-          {'id': 1, 'name': 'Telur Ayam', 'quantity': 2, 'minimum_stock': 4},
+        items: sampleItems,
+        expiringBatches: [
+          StockBatch(
+            id: 11,
+            itemId: 1,
+            quantityRemaining: 10,
+            purchaseDate: DateTime(2026, 12, 15),
+            expiryDate: DateTime(2026, 12, 23),
+            source: StockBatch.sourceReceipt,
+          ),
         ],
-        existingShoppingNames: const [],
+        usageStats: const [
+          {
+            'item_id': 1,
+            'used_last_30_days': 30.0,
+            'tx_count_last_30_days': 10,
+            'days_observed': 30,
+          },
+        ],
+        shoppingList: [
+          ShoppingItem(
+            id: 9,
+            itemId: 2,
+            name: 'Minyak Goreng',
+            quantity: 1,
+            unit: 'L',
+          ),
+        ],
       );
 
       expect(suggestions.length, 1);

@@ -1,4 +1,4 @@
-// Data models for OmahSaya Dockerized AI & OCR Backend responses.
+// Data models for OmahSaya Dockerized AI & OCR Backend responses aligned with SQLite v2.
 
 class BackendHealthStatus {
   final bool ok;
@@ -30,43 +30,52 @@ class BackendHealthStatus {
 }
 
 class ScannedReceiptItemDraft {
+  final int? itemId;
   final String detectedName;
-  String normalizedName;
-  final int? matchedItemId;
+  String name;
+  final int? categoryId;
+  String category;
   double quantity;
   String unit;
-  String category;
+  final double minimumStock;
   final double? price;
   DateTime? expiryDate;
   bool selected;
 
   ScannedReceiptItemDraft({
+    this.itemId,
     required this.detectedName,
-    required this.normalizedName,
-    this.matchedItemId,
+    required this.name,
+    this.categoryId,
+    required this.category,
     required this.quantity,
     required this.unit,
-    required this.category,
+    this.minimumStock = 1.0,
     this.price,
     this.expiryDate,
     this.selected = true,
   });
 
-  factory ScannedReceiptItemDraft.fromJson(Map<String, dynamic> json) =>
-      ScannedReceiptItemDraft(
-        detectedName: (json['detected_name'] as String?) ?? '',
-        normalizedName: (json['normalized_name'] as String?) ??
-            (json['detected_name'] as String?) ??
-            'Item',
-        matchedItemId: json['matched_item_id'] as int?,
-        quantity: ((json['quantity'] as num?) ?? 1).toDouble(),
-        unit: (json['unit'] as String?) ?? 'pcs',
-        category: (json['category'] as String?) ?? 'Essentials',
-        price: (json['price'] as num?)?.toDouble(),
-        expiryDate: json['estimated_expiry_date'] != null
-            ? DateTime.tryParse(json['estimated_expiry_date'] as String)
-            : null,
-      );
+  factory ScannedReceiptItemDraft.fromJson(Map<String, dynamic> json) {
+    final rawName = (json['name'] as String?) ??
+        (json['normalized_name'] as String?) ??
+        (json['detected_name'] as String?) ??
+        'Item';
+    final rawExpiry =
+        (json['expiry_date'] as String?) ?? (json['estimated_expiry_date'] as String?);
+    return ScannedReceiptItemDraft(
+      itemId: (json['item_id'] as int?) ?? (json['matched_item_id'] as int?),
+      detectedName: (json['detected_name'] as String?) ?? rawName,
+      name: rawName,
+      categoryId: json['category_id'] as int?,
+      category: (json['category'] as String?) ?? 'Essentials',
+      quantity: ((json['quantity'] as num?) ?? 1).toDouble(),
+      unit: (json['unit'] as String?) ?? 'pcs',
+      minimumStock: ((json['minimum_stock'] as num?) ?? 1).toDouble(),
+      price: (json['price'] as num?)?.toDouble(),
+      expiryDate: rawExpiry != null ? DateTime.tryParse(rawExpiry) : null,
+    );
+  }
 }
 
 class ScannedReceiptResult {
@@ -98,52 +107,59 @@ class ScannedReceiptResult {
 
 class ParsedStockAction {
   final String type; // 'IN' or 'OUT'
+  final int? itemId;
   final String name;
-  final int? matchedItemId;
+  final int? categoryId;
+  final String category;
   final double quantity;
   final String unit;
-  final String category;
+  final double minimumStock;
   final DateTime? expiryDate;
   final String? note;
   bool selected;
 
   ParsedStockAction({
     required this.type,
+    this.itemId,
     required this.name,
-    this.matchedItemId,
+    this.categoryId,
+    required this.category,
     required this.quantity,
     required this.unit,
-    required this.category,
+    this.minimumStock = 1.0,
     this.expiryDate,
     this.note,
     this.selected = true,
   });
 
-  factory ParsedStockAction.fromJson(Map<String, dynamic> json) =>
-      ParsedStockAction(
-        type: ((json['type'] as String?) ?? 'IN').toUpperCase(),
-        name: (json['name'] as String?) ?? 'Item',
-        matchedItemId: json['matched_item_id'] as int?,
-        quantity: ((json['quantity'] as num?) ?? 1).toDouble(),
-        unit: (json['unit'] as String?) ?? 'pcs',
-        category: (json['category'] as String?) ?? 'Essentials',
-        expiryDate: json['estimated_expiry_date'] != null
-            ? DateTime.tryParse(json['estimated_expiry_date'] as String)
-            : null,
-        note: json['note'] as String?,
-      );
+  factory ParsedStockAction.fromJson(Map<String, dynamic> json) {
+    final rawExpiry =
+        (json['expiry_date'] as String?) ?? (json['estimated_expiry_date'] as String?);
+    return ParsedStockAction(
+      type: ((json['type'] as String?) ?? 'IN').toUpperCase(),
+      itemId: (json['item_id'] as int?) ?? (json['matched_item_id'] as int?),
+      name: (json['name'] as String?) ?? 'Item',
+      categoryId: json['category_id'] as int?,
+      category: (json['category'] as String?) ?? 'Essentials',
+      quantity: ((json['quantity'] as num?) ?? 1).toDouble(),
+      unit: (json['unit'] as String?) ?? 'pcs',
+      minimumStock: ((json['minimum_stock'] as num?) ?? 1).toDouble(),
+      expiryDate: rawExpiry != null ? DateTime.tryParse(rawExpiry) : null,
+      note: json['note'] as String?,
+    );
+  }
 }
 
 class ParsedUsageItem {
+  final int? itemId;
   final String name;
-  final int? matchedItemId;
   final double usedQuantity;
   final String unit;
   bool selected;
 
   ParsedUsageItem({
+    this.itemId,
     required this.name,
-    this.matchedItemId,
     required this.usedQuantity,
     required this.unit,
     this.selected = true,
@@ -151,15 +167,15 @@ class ParsedUsageItem {
 
   factory ParsedUsageItem.fromJson(Map<String, dynamic> json) =>
       ParsedUsageItem(
+        itemId: (json['item_id'] as int?) ?? (json['matched_item_id'] as int?),
         name: (json['name'] as String?) ?? 'Item',
-        matchedItemId: json['matched_item_id'] as int?,
         usedQuantity: ((json['used_quantity'] as num?) ?? 1).toDouble(),
         unit: (json['unit'] as String?) ?? 'pcs',
       );
 }
 
 class RestockSuggestion {
-  final int? itemId;
+  final int itemId;
   final String name;
   final String reason;
   final double suggestedQuantity;
@@ -167,7 +183,7 @@ class RestockSuggestion {
   final String priority;
 
   const RestockSuggestion({
-    this.itemId,
+    required this.itemId,
     required this.name,
     required this.reason,
     required this.suggestedQuantity,
@@ -177,7 +193,7 @@ class RestockSuggestion {
 
   factory RestockSuggestion.fromJson(Map<String, dynamic> json) =>
       RestockSuggestion(
-        itemId: json['item_id'] as int?,
+        itemId: (json['item_id'] as int?) ?? 0,
         name: (json['name'] as String?) ?? 'Item',
         reason: (json['reason'] as String?) ?? 'Low stock',
         suggestedQuantity:
