@@ -19,6 +19,8 @@ from .schemas import (
     GeminiRestockSchema,
     GeminiStockActionsSchema,
     GeminiUsageItemsSchema,
+    GeminiVoiceStockSchema,
+    GeminiVoiceUsageSchema,
     ItemBarang,
     NaturalLanguageStockRequest,
     NaturalLanguageStockResponse,
@@ -31,6 +33,8 @@ from .schemas import (
     ScannedReceiptItem,
     UsageParseRequest,
     UsageParseResponse,
+    VoiceStockParseResponse,
+    VoiceUsageParseResponse,
 )
 
 logger = logging.getLogger(__name__)
@@ -665,6 +669,158 @@ def parse_usage_nl(req: UsageParseRequest) -> UsageParseResponse:
         ],
         ai_powered=False,
     )
+
+
+# --------------------------------------------------------- 3b. Voice Logging
+def parse_stock_voice(
+    *,
+    audio_bytes: bytes,
+    mime_type: str,
+    items: list[AppItemPayload],
+    categories: list[AppCategoryPayload],
+) -> VoiceStockParseResponse:
+    """Transcribe audio + parse IN/OUT stock actions via Gemini multimodal."""
+    app_categories = categories or _default_app_categories()
+    today_str = date.today().isoformat()
+
+    if not is_gemini_configured():
+        return VoiceStockParseResponse(transcript="", actions=[], ai_powered=False)
+
+    try:
+        from google.genai import types
+
+        prompt = (
+            "You are a voice-based AI stock logger for the OmahSaya Flutter household inventory app.\n"
+            f"Today's date is {today_str}.\n"
+            "Listen carefully to the attached audio (Indonesian, English, or mixed casual speech).\n"
+            f"App SQLite categories:\n{json.dumps([c.model_dump() for c in app_categories], ensure_ascii=False)}\n"
+            f"App SQLite existing items:\n"
+            f"{json.dumps([i.model_dump(include={'id', 'name', 'category_id', 'category', 'unit', 'quantity', 'minimum_stock'}) for i in items], ensure_ascii=False)}\n\n"
+            "Rules:\n"
+            "1. Put the exact transcription of what the user said into `transcript`.\n"
+            "2. Classify each action as `IN` (buying/restocking/adding) or `OUT` (using/cooking/consuming/running out).\n"
+            "3. Convert spoken numbers (e.g., 'dua' -> 2, 'setengah' -> 0.5, 'seperempat' -> 0.25).\n"
+            "4. Split compound sentences into separate actions.\n"
+            "5. Match `item_id` to an existing item when referring to the same product. If matched, reuse its `name`, `category_id`, `category`, and convert compatible units (e.g., 500ml -> 0.5 L/liter, 500g -> 0.5 kg) into the item's `unit`.\n"
+            "6. For new `IN` items not in existing items, set `item_id` to null and choose `category_id` + `category` strictly from App SQLite categories.\n"
+            "7. For `IN` actions, estimate `expiry_date` (YYYY-MM-DD); for `OUT` actions set `expiry_date` to null.\n"
+            "8. If the audio is silent or unintelligible, return empty `actions` and an empty or best-effort `transcript`."
+        )
+        contents = [
+            types.Part.from_bytes(data=audio_bytes, mime_type=mime_type),
+            prompt,
+        ]
+        ai_res = _generate_structured(contents, GeminiVoiceStockSchema)
+        if ai_res is not None:
+            transcript = (ai_res.transcript or "").strip()
+            cleaned: list[ParsedStockActionSchema] = []
+            for act in ai_res.actions:
+                if act.quantity <= 0 or not act.name.strip():
+                    continue
+                matched = _validate_item_id(act.item_id, items)
+                resolved_cat = _resolve_category(
+                    matched.category_id if matched else act.category_id,
+                    matched.category if matched else act.category,
+                    app_categories,
+                )
+                qty = round(act.quantity, 3)
+                if act.type == "OUT" and matched is not None and matched.quantity > 0:
+                    qty = round(min(qty, matched.quantity), 3)
+                cleaned.append(
+                    ParsedStockActionSchema(
+                        type=act.type,
+                        item_id=matched.id if matched else None,
+                        name=matched.name if matched else act.name.strip(),
+                        category_id=resolved_cat.id,
+                        category=resolved_cat.name,
+                        quantity=qty,
+                        unit=(matched.unit if matched else act.unit.strip() or "pcs"),
+                        minimum_stock=matched.minimum_stock if matched else max(act.minimum_stock, 1.0),
+                        expiry_date=(
+                            _parse_iso_or_receipt_date(act.expiry_date)
+                            if act.type == "IN"
+                            else None
+                        ),
+                        note=act.note or transcript,
+                    )
+                )
+            return VoiceStockParseResponse(
+                transcript=transcript,
+                actions=cleaned,
+                ai_powered=True,
+            )
+    except Exception as exc:
+        logger.warning("Gemini voice stock parse failed: %s", exc)
+
+    return VoiceStockParseResponse(transcript="", actions=[], ai_powered=False)
+
+
+def parse_usage_voice(
+    *,
+    audio_bytes: bytes,
+    mime_type: str,
+    available_items: list[AppItemPayload],
+) -> VoiceUsageParseResponse:
+    """Transcribe audio + parse daily OUT consumption items via Gemini multimodal."""
+    available = [i for i in available_items if i.quantity > 0]
+    if not available:
+        return VoiceUsageParseResponse(
+            transcript="",
+            items=[],
+            ai_powered=is_gemini_configured(),
+        )
+
+    if not is_gemini_configured():
+        return VoiceUsageParseResponse(transcript="", items=[], ai_powered=False)
+
+    try:
+        from google.genai import types
+
+        prompt = (
+            "You are a voice-based daily household consumption parser for the OmahSaya Flutter app.\n"
+            "Listen carefully to the attached audio (Indonesian, English, or mixed casual speech).\n"
+            f"Available items in app SQLite inventory (quantity > 0):\n"
+            f"{json.dumps([i.model_dump(include={'id', 'name', 'category', 'unit', 'quantity'}) for i in available], ensure_ascii=False)}\n\n"
+            "Rules:\n"
+            "1. Put the exact transcription of what the user said into `transcript`.\n"
+            "2. Extract every consumed/used item that matches an item in Available items.\n"
+            "3. Convert spoken numbers (e.g., 'dua' -> 2, 'setengah' -> 0.5, 'seperempat' -> 0.25).\n"
+            "4. Set `item_id` strictly to the matching item's `id`, `name` to its exact `name`, and `unit` to its exact `unit`.\n"
+            "5. Convert compatible units (e.g., 200ml -> 0.2 L/liter, 250g/gr -> 0.25 kg) to match the item's `unit`.\n"
+            "6. `used_quantity` must be > 0 and <= the item's available `quantity`."
+        )
+        contents = [
+            types.Part.from_bytes(data=audio_bytes, mime_type=mime_type),
+            prompt,
+        ]
+        ai_res = _generate_structured(contents, GeminiVoiceUsageSchema)
+        if ai_res is not None:
+            transcript = (ai_res.transcript or "").strip()
+            cleaned: list[ParsedUsageItemSchema] = []
+            for u in ai_res.items:
+                matched = _validate_item_id(u.item_id, available)
+                if matched is None or u.used_quantity <= 0:
+                    continue
+                capped = round(min(u.used_quantity, matched.quantity), 3)
+                if capped <= 0:
+                    continue
+                cleaned.append(
+                    ParsedUsageItemSchema(
+                        item_id=matched.id,
+                        name=matched.name,
+                        used_quantity=capped,
+                        unit=matched.unit,
+                    )
+                )
+            return VoiceUsageParseResponse(
+                transcript=transcript,
+                items=cleaned,
+                ai_powered=True,
+            )
+    except Exception as exc:
+        logger.warning("Gemini voice usage parse failed: %s", exc)
+
+    return VoiceUsageParseResponse(transcript="", items=[], ai_powered=False)
 
 
 # ------------------------------------------------------- 4. Suggested Restock

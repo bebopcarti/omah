@@ -10,7 +10,9 @@ from .config import DEFAULT_CATEGORIES, get_gemini_model, is_gemini_configured
 from .gemini_service import (
     enrich_receipt,
     parse_stock_nl,
+    parse_stock_voice,
     parse_usage_nl,
+    parse_usage_voice,
     suggest_restock,
 )
 from .ocr_engine import (
@@ -31,6 +33,8 @@ from .schemas import (
     RestockSuggestResponse,
     UsageParseRequest,
     UsageParseResponse,
+    VoiceStockParseResponse,
+    VoiceUsageParseResponse,
 )
 
 logger = logging.getLogger(__name__)
@@ -76,6 +80,40 @@ def _validate_image_upload(file: UploadFile, image_bytes: bytes) -> str:
             detail="Uploaded file must be an image (JPG, PNG, WEBP).",
         )
     return detect_image_mime_type(image_bytes)
+
+
+_AUDIO_EXT_MIME_MAP = {
+    ".wav": "audio/wav",
+    ".mp3": "audio/mp3",
+    ".m4a": "audio/mp4",
+    ".mp4": "audio/mp4",
+    ".aac": "audio/aac",
+    ".ogg": "audio/ogg",
+    ".webm": "audio/webm",
+    ".flac": "audio/flac",
+}
+
+
+def _validate_audio_upload(file: UploadFile, audio_bytes: bytes) -> str:
+    if not audio_bytes:
+        raise HTTPException(status_code=400, detail="Uploaded audio file is empty.")
+    ct = (file.content_type or "").split(";")[0].strip().lower()
+    if ct.startswith("audio/"):
+        if ct == "audio/x-m4a":
+            return "audio/mp4"
+        if ct == "audio/mpeg":
+            return "audio/mp3"
+        return ct
+    filename = (file.filename or "").lower()
+    ext = os.path.splitext(filename)[1]
+    if ext in _AUDIO_EXT_MIME_MAP:
+        return _AUDIO_EXT_MIME_MAP[ext]
+    if ct in ("", "application/octet-stream", "video/mp4"):
+        return "audio/mp4"
+    raise HTTPException(
+        status_code=400,
+        detail="Uploaded file must be an audio file (M4A, MP3, WAV, AAC, OGG, WEBM, FLAC).",
+    )
 
 
 def _parse_categories_payload(raw_json: str) -> list[AppCategoryPayload]:
@@ -194,6 +232,62 @@ def parse_usage_natural_language(
 ) -> UsageParseResponse:
     """Feature 3: Natural-language daily consumption (OUT) logging using app available_items."""
     return parse_usage_nl(req)
+
+
+@app.post("/api/v1/voice/parse-stock", response_model=VoiceStockParseResponse)
+async def parse_stock_from_voice(
+    file: UploadFile = File(...),
+    items_json: str = Form("[]"),
+    inventory_json: str = Form("[]"),
+    categories_json: str = Form("[]"),
+) -> VoiceStockParseResponse:
+    """Feature 3b: Voice audio IN/OUT stock logging using Gemini multimodal."""
+    audio_bytes = await file.read()
+    mime_type = _validate_audio_upload(file, audio_bytes)
+
+    raw_items_str = items_json if items_json.strip() not in ("", "[]") else inventory_json
+    try:
+        raw_inv = json.loads(raw_items_str) if raw_items_str.strip() else []
+        app_items = [AppItemPayload.model_validate(x) for x in raw_inv]
+    except Exception as exc:
+        raise HTTPException(status_code=400, detail=f"Invalid items_json: {exc}") from exc
+
+    try:
+        app_categories = _parse_categories_payload(categories_json)
+    except Exception as exc:
+        raise HTTPException(status_code=400, detail=f"Invalid categories_json: {exc}") from exc
+
+    return parse_stock_voice(
+        audio_bytes=audio_bytes,
+        mime_type=mime_type,
+        items=app_items,
+        categories=app_categories,
+    )
+
+
+@app.post("/api/v1/voice/parse-usage", response_model=VoiceUsageParseResponse)
+async def parse_usage_from_voice(
+    file: UploadFile = File(...),
+    available_items_json: str = Form("[]"),
+) -> VoiceUsageParseResponse:
+    """Feature 3b: Voice audio daily consumption (OUT) logging using Gemini multimodal."""
+    audio_bytes = await file.read()
+    mime_type = _validate_audio_upload(file, audio_bytes)
+
+    try:
+        raw_inv = json.loads(available_items_json) if available_items_json.strip() else []
+        available_items = [AppItemPayload.model_validate(x) for x in raw_inv]
+    except Exception as exc:
+        raise HTTPException(
+            status_code=400,
+            detail=f"Invalid available_items_json: {exc}",
+        ) from exc
+
+    return parse_usage_voice(
+        audio_bytes=audio_bytes,
+        mime_type=mime_type,
+        available_items=available_items,
+    )
 
 
 @app.post("/api/v1/restock/suggest", response_model=RestockSuggestResponse)
