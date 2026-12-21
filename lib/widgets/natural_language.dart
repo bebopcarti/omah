@@ -2,10 +2,12 @@ import 'package:material_ui/material_ui.dart';
 import 'package:provider/provider.dart';
 
 import '../models/ai_models.dart';
+import '../models/item.dart';
+import '../models/stock_transaction.dart';
 import '../providers/inventory_provider.dart';
 import '../services/stock_service.dart';
 import '../theme/app_theme.dart';
-import 'backend_settings_sheet.dart';
+import 'camera_and_backend.dart';
 import 'gradient_widgets.dart';
 
 void showNaturalLanguageSheet(BuildContext context) {
@@ -28,7 +30,7 @@ class _NaturalLanguageSheetState extends State<_NaturalLanguageSheet> {
   final _controller = TextEditingController();
   bool _isParsing = false;
   bool _isSaving = false;
-  String? _errorMessage;
+  String? _statusNotice;
   List<ParsedStockAction> _parsedResults = [];
 
   @override
@@ -37,67 +39,164 @@ class _NaturalLanguageSheetState extends State<_NaturalLanguageSheet> {
     super.dispose();
   }
 
-  Future<void> _analyzeWithAi() async {
-    final text = _controller.text.trim();
-    if (text.isEmpty) return;
+  /// Offline client fallback (from 315117f) when Docker AI backend is unreachable.
+  List<ParsedStockAction> _localFallbackParse(
+    String input,
+    List<Item> inventoryItems,
+  ) {
+    final clauses = input
+        .toLowerCase()
+        .split(RegExp(r'\s*(?:,|&|\band\b|\bdan\b)\s*'))
+        .where((c) => c.trim().isNotEmpty);
+
+    final matched = <ParsedStockAction>[];
+    var lastWasAddition = true;
+
+    for (final clause in clauses) {
+      final isOut = RegExp(
+        r'(?:^|\s|-)(?:use|used|using|consume|consumed|finish|finished|pakai|terpakai|habis|kurang)(?:\s|$)',
+      ).hasMatch(clause);
+      final isIn = RegExp(
+        r'(?:^|\s|\+)(?:buy|bought|restock|add|added|get|got|beli|tambah|masuk)(?:\s|$)',
+      ).hasMatch(clause);
+
+      final bool isAddition;
+      if (isOut) {
+        isAddition = false;
+      } else if (isIn) {
+        isAddition = true;
+      } else {
+        isAddition = lastWasAddition;
+      }
+      lastWasAddition = isAddition;
+
+      for (final item in inventoryItems) {
+        if (item.id == null) continue;
+        final itemNameLower = item.name.toLowerCase();
+        final firstWord = itemNameLower.split(' ').first;
+
+        if (clause.contains(itemNameLower) ||
+            (firstWord.length >= 3 && clause.contains(firstWord))) {
+          final qtyBefore = RegExp(
+            r'(\d+(?:[.,]\d+)?)\s*(?:ml|gr|g|kg|l|liter|pcs|pouch|pack|box|carton|item|butir|bungkus|loaf|tray|kantong|ikat)?\s*(?:of\s+)?' +
+                RegExp.escape(firstWord),
+          ).firstMatch(clause);
+          final qtyAfter = RegExp(
+            RegExp.escape(itemNameLower) +
+                r'\s+(\d+(?:[.,]\d+)?)\s*(?:ml|gr|g|kg|l|liter|pcs|pouch|pack|box|carton|item|butir|bungkus|loaf|tray|kantong|ikat)?',
+          ).firstMatch(clause);
+          final match = qtyBefore ?? qtyAfter;
+          var parsedQty = 1.0;
+
+          if (match != null) {
+            final rawNum =
+                double.tryParse(match.group(1)!.replaceAll(',', '.'));
+            if (rawNum != null && rawNum > 0) {
+              final fullMatch = match.group(0)!;
+              if ((item.unit.toLowerCase() == 'liter' ||
+                      item.unit.toLowerCase() == 'l' ||
+                      item.unit.toLowerCase() == 'kg') &&
+                  (fullMatch.contains('ml') || fullMatch.contains('gr'))) {
+                parsedQty = rawNum / 1000;
+              } else {
+                parsedQty = rawNum;
+              }
+            }
+          }
+
+          if (!isAddition) {
+            if (item.quantity <= 0) continue;
+            parsedQty = parsedQty.clamp(0.01, item.quantity);
+          }
+
+          matched.add(
+            ParsedStockAction(
+              type: isAddition
+                  ? StockTransaction.typeIn
+                  : StockTransaction.typeOut,
+              itemId: item.id,
+              name: item.name,
+              categoryId: item.categoryId,
+              category: item.category,
+              quantity: double.parse(parsedQty.toStringAsFixed(3)),
+              unit: item.unit,
+              note: 'Quick Log: $input',
+            ),
+          );
+          break;
+        }
+      }
+    }
+    return matched;
+  }
+
+  Future<void> _parseText(List<Item> inventoryItems) async {
+    final input = _controller.text.trim();
+    if (input.isEmpty) return;
 
     setState(() {
       _isParsing = true;
-      _errorMessage = null;
+      _statusNotice = null;
       _parsedResults = [];
     });
 
     try {
       final provider = context.read<InventoryProvider>();
-      final actions = await provider.parseStockNaturalLanguage(text);
+      final actions = await provider.parseStockNaturalLanguage(input);
       if (!mounted) return;
       setState(() {
         _isParsing = false;
         _parsedResults = actions;
         if (actions.isEmpty) {
-          _errorMessage =
-              'No stock actions detected. Try mentioning item names and quantities.';
+          _statusNotice =
+              'No stock changes detected. Try mentioning item names and quantities.';
         }
       });
     } catch (e) {
       if (!mounted) return;
+      final fallback = _localFallbackParse(input, inventoryItems);
       setState(() {
         _isParsing = false;
-        _errorMessage = e.toString();
+        _parsedResults = fallback;
+        _statusNotice = fallback.isNotEmpty
+            ? 'AI backend offline — matched locally from inventory.'
+            : e.toString();
       });
     }
   }
 
-  Future<void> _saveActions() async {
+  Future<void> _saveToInventory() async {
     final selected = _parsedResults.where((a) => a.selected).toList();
     if (selected.isEmpty) return;
 
+    final provider = context.read<InventoryProvider>();
+    final messenger = ScaffoldMessenger.of(context);
+
     setState(() => _isSaving = true);
     try {
-      final provider = context.read<InventoryProvider>();
       final res = await provider.applyAiStockActions(
         selected,
-        rawText: _controller.text.trim(),
+        rawText: 'Quick Log: ${_controller.text.trim()}',
       );
       if (!mounted) return;
+      setState(() => _isSaving = false);
       Navigator.pop(context);
       final msg = res.warnings.isEmpty
-          ? '${res.applied} stock action(s) saved to inventory!'
-          : 'Saved ${res.applied} action(s). Note: ${res.warnings.join('; ')}';
-      ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(content: Text(msg)),
-      );
+          ? 'Updated stock for ${res.applied} item(s)!'
+          : 'Updated ${res.applied} item(s). Note: ${res.warnings.join('; ')}';
+      messenger.showSnackBar(SnackBar(content: Text(msg)));
     } catch (e) {
       if (!mounted) return;
       setState(() {
         _isSaving = false;
-        _errorMessage = 'Failed to save stock actions: $e';
+        _statusNotice = 'Failed to save stock changes: $e';
       });
     }
   }
 
   @override
   Widget build(BuildContext context) {
+    final inventoryItems = context.watch<InventoryProvider>().items;
     final selectedCount = _parsedResults.where((a) => a.selected).length;
 
     return Container(
@@ -140,7 +239,7 @@ class _NaturalLanguageSheetState extends State<_NaturalLanguageSheet> {
             ),
             const SizedBox(height: 6),
             Text(
-              'Enter your stock activity in Indonesian or English:',
+              'Enter your stock activity (add or use):',
               style: TextStyle(
                 fontSize: 13,
                 color: AppColors.text.withAlpha(160),
@@ -152,16 +251,16 @@ class _NaturalLanguageSheetState extends State<_NaturalLanguageSheet> {
               controller: _controller,
               maxLines: 2,
               onChanged: (_) {
-                if (_parsedResults.isNotEmpty || _errorMessage != null) {
+                if (_parsedResults.isNotEmpty || _statusNotice != null) {
                   setState(() {
                     _parsedResults = [];
-                    _errorMessage = null;
+                    _statusNotice = null;
                   });
                 }
               },
               decoration: InputDecoration(
                 hintText:
-                    'Example: "Bought 1 tray of eggs, and used 500ml of cooking oil"',
+                    'Example: "Bought 2 cartons of milk & used 1 pack of coffee"',
                 hintStyle: const TextStyle(fontSize: 13),
                 filled: true,
                 fillColor: Colors.white,
@@ -172,60 +271,86 @@ class _NaturalLanguageSheetState extends State<_NaturalLanguageSheet> {
               ),
             ),
             const SizedBox(height: 10),
-
             Wrap(
               spacing: 8,
               runSpacing: 6,
-              children: [
-                ActionChip(
-                  label: const Text(
-                    '+ buy 2 cartons of milk & 1 loaf of bread',
-                    style: TextStyle(fontSize: 11),
-                  ),
-                  onPressed: _isParsing
-                      ? null
-                      : () {
-                          _controller.text =
-                              'Buy 2 cartons of milk & 1 loaf of bread';
-                          _analyzeWithAi();
-                        },
-                ),
-                ActionChip(
-                  label: const Text(
-                    '- Use 500ml of cooking oil',
-                    style: TextStyle(fontSize: 11),
-                  ),
-                  onPressed: _isParsing
-                      ? null
-                      : () {
-                          _controller.text = 'Use 500ml of cooking oil';
-                          _analyzeWithAi();
-                        },
-                ),
-              ],
+              children: inventoryItems.isNotEmpty
+                  ? [
+                      ActionChip(
+                        label: Text(
+                          '+ Buy 2 ${inventoryItems.first.unit} ${inventoryItems.first.name}',
+                          style: const TextStyle(fontSize: 11),
+                        ),
+                        onPressed: _isParsing
+                            ? null
+                            : () {
+                                _controller.text =
+                                    'Buy 2 ${inventoryItems.first.unit} ${inventoryItems.first.name}';
+                                _parseText(inventoryItems);
+                              },
+                      ),
+                      if (inventoryItems.any((i) => i.quantity > 0))
+                        Builder(
+                          builder: (_) {
+                            final available = inventoryItems
+                                .firstWhere((i) => i.quantity > 0);
+                            return ActionChip(
+                              label: Text(
+                                '- Use 1 ${available.unit} ${available.name}',
+                                style: const TextStyle(fontSize: 11),
+                              ),
+                              onPressed: _isParsing
+                                  ? null
+                                  : () {
+                                      _controller.text =
+                                          'Use 1 ${available.unit} ${available.name}';
+                                      _parseText(inventoryItems);
+                                    },
+                            );
+                          },
+                        ),
+                    ]
+                  : [
+                      ActionChip(
+                        label: const Text(
+                          '+ Buy 2 cartons of milk & 1 tray of eggs',
+                          style: TextStyle(fontSize: 11),
+                        ),
+                        onPressed: _isParsing
+                            ? null
+                            : () {
+                                _controller.text =
+                                    'Buy 2 cartons of milk & 1 tray of eggs';
+                                _parseText(inventoryItems);
+                              },
+                      ),
+                    ],
             ),
             const SizedBox(height: 14),
 
-            if (_errorMessage != null) ...[
+            if (_statusNotice != null) ...[
               Container(
                 width: double.infinity,
-                padding: const EdgeInsets.all(12),
+                padding: const EdgeInsets.symmetric(
+                  horizontal: 12,
+                  vertical: 8,
+                ),
                 margin: const EdgeInsets.only(bottom: 12),
                 decoration: BoxDecoration(
-                  color: AppColors.outOfStock.withAlpha(24),
+                  color: AppColors.lowStock.withAlpha(24),
                   borderRadius: BorderRadius.circular(12),
                   border: Border.all(
-                    color: AppColors.outOfStock.withAlpha(80),
+                    color: AppColors.lowStock.withAlpha(80),
                   ),
                 ),
                 child: Row(
                   children: [
                     Expanded(
                       child: Text(
-                        _errorMessage!,
+                        _statusNotice!,
                         style: const TextStyle(
                           fontSize: 12,
-                          color: AppColors.outOfStock,
+                          color: AppColors.text,
                           fontWeight: FontWeight.w600,
                         ),
                       ),
@@ -247,9 +372,10 @@ class _NaturalLanguageSheetState extends State<_NaturalLanguageSheet> {
                 width: double.infinity,
                 child: GradientButton(
                   label:
-                      _isParsing ? 'Analyzing with Gemini...' : 'Analyze Activity',
+                      _isParsing ? 'Processing...' : 'Detect Stock Changes',
                   icon: Icons.bolt_rounded,
-                  onPressed: _isParsing ? null : _analyzeWithAi,
+                  onPressed:
+                      _isParsing ? null : () => _parseText(inventoryItems),
                 ),
               )
             else ...[
@@ -276,7 +402,7 @@ class _NaturalLanguageSheetState extends State<_NaturalLanguageSheet> {
                   itemCount: _parsedResults.length,
                   itemBuilder: (context, index) {
                     final act = _parsedResults[index];
-                    final isAddition = act.type == 'IN';
+                    final isAddition = act.type == StockTransaction.typeIn;
                     final badgeColor =
                         isAddition ? AppColors.available : AppColors.outOfStock;
                     return Container(
@@ -323,15 +449,14 @@ class _NaturalLanguageSheetState extends State<_NaturalLanguageSheet> {
                                   ),
                                 ),
                                 Text(
-                                  act.matchedItemId != null
+                                  act.itemId != null
                                       ? 'Matched in inventory'
                                       : (isAddition
                                           ? 'New • ${act.category}'
                                           : 'Not found in inventory'),
                                   style: TextStyle(
                                     fontSize: 11,
-                                    color: (!isAddition &&
-                                            act.matchedItemId == null)
+                                    color: (!isAddition && act.itemId == null)
                                         ? AppColors.outOfStock
                                         : AppColors.text.withAlpha(150),
                                   ),
@@ -340,8 +465,11 @@ class _NaturalLanguageSheetState extends State<_NaturalLanguageSheet> {
                             ),
                           ),
                           Text(
-                            '${StockService.formatQuantity(act.quantity)} ${act.unit}',
-                            style: const TextStyle(fontWeight: FontWeight.w600),
+                            '${isAddition ? '+' : '-'}${StockService.formatQuantity(act.quantity)} ${act.unit}',
+                            style: TextStyle(
+                              fontWeight: FontWeight.w700,
+                              color: badgeColor,
+                            ),
                           ),
                           const SizedBox(width: 6),
                         ],
@@ -358,8 +486,9 @@ class _NaturalLanguageSheetState extends State<_NaturalLanguageSheet> {
                       ? 'Saving...'
                       : 'Save to Inventory ($selectedCount)',
                   icon: Icons.check_rounded,
-                  onPressed:
-                      selectedCount == 0 || _isSaving ? null : _saveActions,
+                  onPressed: selectedCount == 0 || _isSaving
+                      ? null
+                      : _saveToInventory,
                 ),
               ),
             ],

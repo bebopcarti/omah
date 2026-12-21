@@ -256,3 +256,33 @@ def test_suggest_restock_uses_batches_usage_and_excludes_shopping_list():
     assert len(data["suggestions"]) == 1
     assert data["suggestions"][0]["item_id"] == 1
     assert data["suggestions"][0]["name"] == "Fresh Milk UHT"
+
+
+def test_parse_stock_nl_indonesian_item_first_format():
+    payload = {
+        "text": "susu kambing 1 kantong, kol merah 1 pcs, wortel 1 kg",
+        "items": [],
+        "categories": APP_CATEGORIES,
+    }
+    with patch("app.gemini_service.is_gemini_configured", return_value=False):
+        resp = client.post("/api/v1/stock/parse-nl", json=payload)
+
+    assert resp.status_code == 200
+    actions = resp.json()["actions"]
+    assert len(actions) == 3
+
+    assert actions[0]["name"] == "Susu Kambing"
+    assert actions[0]["quantity"] == 1.0
+    assert actions[0]["unit"] == "kantong"
+    assert actions[0]["category"] == "Food & Beverages"
+
+    assert actions[1]["name"] == "Kol Merah"
+    assert actions[1]["quantity"] == 1.0
+    assert actions[1]["unit"] == "pcs"
+    assert actions[1]["category"] == "Food & Beverages"
+
+    assert actions[2]["name"] == "Wortel"
+    assert actions[2]["quantity"] == 1.0
+    assert actions[2]["unit"] == "kg"
+    assert actions[2]["category"] == "Food & Beverages"
+

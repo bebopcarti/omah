@@ -1,3 +1,5 @@
+import 'dart:typed_data';
+
 import 'package:material_ui/material_ui.dart';
 import 'package:image_picker/image_picker.dart';
 import 'package:intl/intl.dart';
@@ -7,20 +9,25 @@ import '../models/ai_models.dart';
 import '../providers/inventory_provider.dart';
 import '../services/stock_service.dart';
 import '../theme/app_theme.dart';
-import 'backend_settings_sheet.dart';
+import 'camera_and_backend.dart';
 import 'gradient_widgets.dart';
 
-void showScanReceiptSheet(BuildContext context) {
+void showScanReceiptSheet(
+  BuildContext context, {
+  bool autoLaunchCamera = false,
+}) {
   showModalBottomSheet(
     context: context,
     isScrollControlled: true,
     backgroundColor: Colors.transparent,
-    builder: (_) => const _ScanReceiptSheet(),
+    builder: (_) => _ScanReceiptSheet(autoLaunchCamera: autoLaunchCamera),
   );
 }
 
 class _ScanReceiptSheet extends StatefulWidget {
-  const _ScanReceiptSheet();
+  final bool autoLaunchCamera;
+
+  const _ScanReceiptSheet({this.autoLaunchCamera = false});
 
   @override
   State<_ScanReceiptSheet> createState() => _ScanReceiptSheetState();
@@ -42,14 +49,17 @@ class _ScanReceiptSheetState extends State<_ScanReceiptSheet> {
   String? _errorMessage;
   List<ScannedReceiptItemDraft> _detectedItems = [];
 
-  Future<void> _pickAndScan(ImageSource source) async {
-    final XFile? picked = await _picker.pickImage(
-      source: source,
-      imageQuality: 85,
-      maxWidth: 1800,
-    );
-    if (picked == null || !mounted) return;
+  @override
+  void initState() {
+    super.initState();
+    if (widget.autoLaunchCamera) {
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (mounted) _captureWithConfiguredCamera();
+      });
+    }
+  }
 
+  Future<void> _scanBytes(Uint8List bytes, String fileName) async {
     setState(() {
       _step = 'scanning';
       _errorMessage = null;
@@ -57,7 +67,10 @@ class _ScanReceiptSheetState extends State<_ScanReceiptSheet> {
 
     try {
       final provider = context.read<InventoryProvider>();
-      final result = await provider.scanReceiptImage(picked.path);
+      final result = await provider.scanReceiptImage(
+        bytes,
+        fileName: fileName.trim().isNotEmpty ? fileName.trim() : 'receipt.jpg',
+      );
       if (!mounted) return;
       setState(() {
         _purchaseDate = result.purchaseDate;
@@ -72,6 +85,47 @@ class _ScanReceiptSheetState extends State<_ScanReceiptSheet> {
         _step = 'error';
       });
     }
+  }
+
+  Future<void> _captureWithConfiguredCamera() async {
+    final provider = context.read<InventoryProvider>();
+    if (provider.cameras.isEmpty) {
+      await provider.refreshCameras();
+    }
+    if (!mounted) return;
+
+    final selectedCam = provider.selectedCamera;
+    if (selectedCam == null) {
+      // Fallback to system ImagePicker if camera plugin found no device
+      await _pickFromGalleryOrFallback(ImageSource.camera);
+      return;
+    }
+
+    final photo = await Navigator.of(context).push<CapturedPhoto>(
+      MaterialPageRoute(
+        builder: (_) => TakePictureScreen(
+          camera: selectedCam,
+          allCameras: provider.cameras,
+        ),
+      ),
+    );
+    if (photo == null || !mounted) return;
+    await _scanBytes(photo.bytes, photo.fileName);
+  }
+
+  Future<void> _pickFromGalleryOrFallback(ImageSource source) async {
+    final XFile? picked = await _picker.pickImage(
+      source: source,
+      imageQuality: 85,
+      maxWidth: 1800,
+    );
+    if (picked == null || !mounted) return;
+    final bytes = await picked.readAsBytes();
+    if (!mounted) return;
+    await _scanBytes(
+      bytes,
+      picked.name.isNotEmpty ? picked.name : 'receipt.jpg',
+    );
   }
 
   Future<void> _pickExpiryDate(ScannedReceiptItemDraft item) async {
@@ -174,9 +228,7 @@ class _ScanReceiptSheetState extends State<_ScanReceiptSheet> {
                     crossAxisAlignment: CrossAxisAlignment.start,
                     children: [
                       Text(
-                        _step == 'confirm'
-                            ? 'Confirm Receipt'
-                            : 'Scan Receipt',
+                        _step == 'confirm' ? 'Confirm Receipt' : 'Scan Receipt',
                         style: const TextStyle(
                           fontSize: 18,
                           fontWeight: FontWeight.w800,
@@ -247,8 +299,8 @@ class _ScanReceiptSheetState extends State<_ScanReceiptSheet> {
                     child: _SourceOptionCard(
                       icon: Icons.camera_alt_rounded,
                       title: 'Take a photo',
-                      subtitle: 'Camera',
-                      onTap: () => _pickAndScan(ImageSource.camera),
+                      subtitle: 'Live camera',
+                      onTap: _captureWithConfiguredCamera,
                     ),
                   ),
                   const SizedBox(width: 12),
@@ -257,7 +309,8 @@ class _ScanReceiptSheetState extends State<_ScanReceiptSheet> {
                       icon: Icons.photo_library_rounded,
                       title: 'Choose from gallery',
                       subtitle: 'Saved photo',
-                      onTap: () => _pickAndScan(ImageSource.gallery),
+                      onTap: () =>
+                          _pickFromGalleryOrFallback(ImageSource.gallery),
                     ),
                   ),
                 ],
@@ -389,6 +442,9 @@ class _ScanReceiptSheetState extends State<_ScanReceiptSheet> {
                     separatorBuilder: (_, __) => const SizedBox(height: 10),
                     itemBuilder: (context, index) {
                       final item = _detectedItems[index];
+                      final showDetectedSub = item.detectedName.isNotEmpty &&
+                          item.detectedName.toLowerCase() !=
+                              item.name.toLowerCase();
                       return Opacity(
                         opacity: item.selected ? 1.0 : 0.5,
                         child: Container(
@@ -412,7 +468,7 @@ class _ScanReceiptSheetState extends State<_ScanReceiptSheet> {
                                       children: [
                                         Expanded(
                                           child: Text(
-                                            item.normalizedName,
+                                            item.name,
                                             style: const TextStyle(
                                               fontWeight: FontWeight.w700,
                                               fontSize: 14,
@@ -425,7 +481,7 @@ class _ScanReceiptSheetState extends State<_ScanReceiptSheet> {
                                             vertical: 2,
                                           ),
                                           decoration: BoxDecoration(
-                                            color: (item.matchedItemId != null
+                                            color: (item.itemId != null
                                                     ? AppColors.available
                                                     : AppColors.primary)
                                                 .withAlpha(24),
@@ -433,13 +489,13 @@ class _ScanReceiptSheetState extends State<_ScanReceiptSheet> {
                                                 BorderRadius.circular(6),
                                           ),
                                           child: Text(
-                                            item.matchedItemId != null
+                                            item.itemId != null
                                                 ? 'Matched'
                                                 : 'New',
                                             style: TextStyle(
                                               fontSize: 10,
                                               fontWeight: FontWeight.w700,
-                                              color: item.matchedItemId != null
+                                              color: item.itemId != null
                                                   ? AppColors.available
                                                   : AppColors.primary,
                                             ),
@@ -447,6 +503,18 @@ class _ScanReceiptSheetState extends State<_ScanReceiptSheet> {
                                         ),
                                       ],
                                     ),
+                                    if (showDetectedSub) ...[
+                                      const SizedBox(height: 1),
+                                      Text(
+                                        'OCR: ${item.detectedName}',
+                                        maxLines: 1,
+                                        overflow: TextOverflow.ellipsis,
+                                        style: TextStyle(
+                                          fontSize: 10,
+                                          color: AppColors.text.withAlpha(130),
+                                        ),
+                                      ),
+                                    ],
                                     const SizedBox(height: 2),
                                     Text(
                                       item.price != null

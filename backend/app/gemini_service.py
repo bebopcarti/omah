@@ -160,22 +160,44 @@ def _infer_category_heuristic(
     categories: list[AppCategoryPayload],
 ) -> AppCategoryPayload:
     low = name.lower()
-    if any(k in low for k in ("sabun cuci", "detergen", "deterjen", "pewangi", "pel", "sunlight", "rinso", "soklin", "clean", "dish")):
+    if any(k in low for k in (
+        "sabun cuci", "detergen", "deterjen", "pewangi", "pel", "sunlight",
+        "rinso", "soklin", "clean", "dish", "pembersih", "wipol", "bayclin",
+    )):
         return _resolve_category(None, "Cleaning", categories)
-    if any(k in low for k in ("shampoo", "sampo", "odol", "pasta gigi", "sabun mandi", "tisu", "tissue", "sikat gigi", "bath", "toothpaste")):
+    if any(k in low for k in (
+        "shampoo", "sampo", "odol", "pasta gigi", "sabun mandi", "tisu",
+        "tissue", "sikat gigi", "bath", "toothpaste", "handwash", "deodoran",
+    )):
         return _resolve_category(None, "Bathroom", categories)
-    if any(k in low for k in ("minyak", "oil", "kecap", "garam", "gula", "bumbu", "tepung", "gas", "saus", "saos", "cook")):
+    if any(k in low for k in (
+        "minyak", "oil", "kecap", "garam", "gula", "bumbu", "tepung", "gas",
+        "saus", "saos", "cook", "lada", "merica", "ketumbar", "kaldu", "royco",
+        "masako", "cuka", "mentega", "margarin", "santan", "jahe", "kunyit",
+    )):
         return _resolve_category(None, "Kitchen", categories)
-    if any(k in low for k in ("susu", "milk", "telur", "egg", "beras", "rice", "roti", "bread", "mie", "indomie", "kopi", "teh", "air", "aqua", "ayam", "ikan", "sayur", "buah", "yogurt", "keju")):
+    if any(k in low for k in (
+        "susu", "milk", "telur", "egg", "beras", "rice", "roti", "bread",
+        "mie", "indomie", "kopi", "teh", "air", "aqua", "ayam", "ikan",
+        "sayur", "buah", "yogurt", "keju", "kol", "kubis", "wortel", "tomat",
+        "bayam", "kangkung", "sawi", "brokoli", "kentang", "cabai", "cabe",
+        "bawang", "tempe", "tahu", "daging", "sapi", "kambing", "apel",
+        "pisang", "jeruk", "mangga", "semangka", "timun", "buncis", "jagung",
+        "terong", "selada", "paprika", "jamur", "madu", "selai", "oat",
+    )):
         return _resolve_category(None, "Food & Beverages", categories)
     return _resolve_category(None, "Essentials", categories)
 
 
 def _default_shelf_life_days(name: str, category: str) -> int:
     low = name.lower()
-    if any(k in low for k in ("roti", "bread", "sayur", "vegetable", "daging", "ayam", "ikan")):
+    if any(k in low for k in (
+        "roti", "bread", "sayur", "vegetable", "daging", "ayam", "ikan",
+        "kol", "kubis", "wortel", "bayam", "kangkung", "sawi", "brokoli",
+        "tomat", "tempe", "tahu", "selada", "jamur", "susu kambing", "susu segar",
+    )):
         return 5
-    if any(k in low for k in ("telur", "egg", "fresh milk", "pasteur")):
+    if any(k in low for k in ("telur", "egg", "fresh milk", "pasteur", "kentang", "bawang", "apel", "jeruk")):
         return 14
     if any(k in low for k in ("susu", "uht", "milk", "beras", "rice", "mie")):
         return 120
@@ -381,18 +403,95 @@ def enrich_receipt(
 
 
 # ------------------------------------------------- 2. Natural Language Stock
+_UNIT_ALT = (
+    r"kilogram|kilo|kg|grams|gram|gr|g|ons|mililiter|milliliter|ml|liter|litre|ltr|l|"
+    r"pieces|piece|pcs|pc|packs|pack|pak|pouch|bottles|bottle|botol|cartons|carton|karton|"
+    r"kotak|boxes|box|trays|tray|rak|loaves|loaf|butir|buah|biji|items|item|"
+    r"bungkus|bks|sachet|saset|kantong|ktg|ikat|iket|siung|batang|lembar|"
+    r"rolls|roll|rol|galon|kaleng|toples|jar|tube|tub|cups|cup|gelas|sdm|sdt"
+)
+_UNIT_SET = set(_UNIT_ALT.split("|"))
+
+_LEADING_NOISE_RE = re.compile(
+    r"^(?:baru\s+saja|baru|just|sudah|udah|telah|tolong|please|habis\s+masak|finished\s+cooking|"
+    r"buy|bought|beli|dibeli|restock|add|added|tambah|get|got|dapat|masuk|"
+    r"use|used|using|consume|consumed|finish|finished|pakai|dipakai|terpakai|habis|masak|minum|kurang|keluar|"
+    r"also|juga|lagi|dengan|with|sekitar|about|\+|\-|\s)+",
+    re.IGNORECASE,
+)
+_TRAILING_NOISE_RE = re.compile(
+    r"(?:\b(?:used\s+up|habis|terpakai|dipakai|tadi|baru\s+saja|just|aja|saja|dong|ya)\b|\s)+$",
+    re.IGNORECASE,
+)
+
+
+def _extract_clause_item(clause: str) -> Optional[tuple[str, float, str]]:
+    """Extract (name, qty, unit) supporting both '<name> <qty> [unit]' and '<qty> [unit] [of] <name>'."""
+    cleaned = _LEADING_NOISE_RE.sub("", clause.strip())
+    cleaned = _TRAILING_NOISE_RE.sub("", cleaned).strip()
+    if not cleaned:
+        return None
+
+    # Pattern 1: Quantity FIRST -> "2 cartons of milk", "500ml cooking oil", "1 kg wortel"
+    qty_first = re.match(
+        rf"^(?P<qty>\d+(?:[.,]\d+)?)\s*(?:(?P<unit>{_UNIT_ALT})\b)?\s*(?:of\s+)?(?P<name>[A-Za-z][A-Za-z0-9\s\-]{{0,50}})$",
+        cleaned,
+        re.IGNORECASE,
+    )
+    if qty_first:
+        cand_name = _TRAILING_NOISE_RE.sub("", qty_first.group("name")).strip()
+        cand_unit = (qty_first.group("unit") or "").lower()
+        # Only accept if cand_name isn't itself just a unit word
+        if cand_name and cand_name.lower() not in _UNIT_SET:
+            return (
+                cand_name,
+                float(qty_first.group("qty").replace(",", ".")),
+                cand_unit or "pcs",
+            )
+
+    # Pattern 2: Item name FIRST -> "susu kambing 1 kantong", "kol merah 1 pcs", "wortel 1 kg", "telur 6"
+    item_first = re.match(
+        rf"^(?P<name>[A-Za-z][A-Za-z0-9\s\-]{{0,50}}?)\s+(?P<qty>\d+(?:[.,]\d+)?)\s*(?:(?P<unit>{_UNIT_ALT})\b)?$",
+        cleaned,
+        re.IGNORECASE,
+    )
+    if item_first:
+        cand_name = _LEADING_NOISE_RE.sub("", item_first.group("name")).strip()
+        cand_name = _TRAILING_NOISE_RE.sub("", cand_name).strip()
+        cand_unit = (item_first.group("unit") or "pcs").lower()
+        if cand_name and cand_name.lower() not in _UNIT_SET:
+            return (
+                cand_name,
+                float(item_first.group("qty").replace(",", ".")),
+                cand_unit,
+            )
+
+    # Pattern 3: Embedded "<qty> <unit>" inside a sentence -> "masak pakai 3 butir telur"
+    embedded_qty_first = re.search(
+        rf"(?P<qty>\d+(?:[.,]\d+)?)\s*(?P<unit>{_UNIT_ALT})\b\s+(?:of\s+)?(?P<name>[A-Za-z][A-Za-z0-9\s\-]{{1,40}})",
+        cleaned,
+        re.IGNORECASE,
+    )
+    if embedded_qty_first:
+        cand_name = _TRAILING_NOISE_RE.sub("", embedded_qty_first.group("name")).strip()
+        if cand_name and cand_name.lower() not in _UNIT_SET:
+            return (
+                cand_name,
+                float(embedded_qty_first.group("qty").replace(",", ".")),
+                embedded_qty_first.group("unit").lower(),
+            )
+
+    return None
+
+
 def _fallback_parse_stock_nl(req: NaturalLanguageStockRequest) -> NaturalLanguageStockResponse:
     app_categories = req.categories or _default_app_categories()
-    clauses = re.split(r"(?:\band\b|\bdan\b|,|&|;|\+)", req.text, flags=re.IGNORECASE)
+    clauses = re.split(r"(?:\band\b|\bdan\b|,|&|;|\+|\n)", req.text, flags=re.IGNORECASE)
     actions: list[ParsedStockActionSchema] = []
     current_type = "IN"
 
     out_verbs = re.compile(r"\b(use|used|using|consume|consumed|finish|finished|pakai|dipakai|terpakai|habis|masak|minum|kurang|keluar)\b", re.IGNORECASE)
     in_verbs = re.compile(r"\b(buy|bought|beli|dibeli|restock|add|added|tambah|get|got|dapat|masuk)\b", re.IGNORECASE)
-    qty_pattern = re.compile(
-        r"(?P<qty>\d+(?:[.,]\d+)?)\s*(?P<unit>kg|kilo|g|gr|gram|ml|l|liter|ltr|pcs|pc|pack|packs|pouch|bottle|botol|carton|cartons|kotak|box|tray|loaf|butir|buah|item|bungkus|kaleng)?\s+(?:of\s+)?(?P<name>[A-Za-z][A-Za-z0-9\s\-]{1,40})",
-        re.IGNORECASE,
-    )
 
     for raw_clause in clauses:
         clause = raw_clause.strip()
@@ -403,12 +502,10 @@ def _fallback_parse_stock_nl(req: NaturalLanguageStockRequest) -> NaturalLanguag
         elif in_verbs.search(clause):
             current_type = "IN"
 
-        m = qty_pattern.search(clause)
-        if not m:
+        extracted = _extract_clause_item(clause)
+        if not extracted:
             continue
-        qty = float(m.group("qty").replace(",", "."))
-        unit = (m.group("unit") or "pcs").lower()
-        name = re.sub(r"\b(used up|habis|tadi|baru saja|just)\b", "", m.group("name"), flags=re.IGNORECASE).strip()
+        name, qty, unit = extracted
         if not name or qty <= 0:
             continue
 

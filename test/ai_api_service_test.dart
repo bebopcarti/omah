@@ -1,5 +1,5 @@
 import 'dart:convert';
-import 'dart:io';
+import 'dart:typed_data';
 
 import 'package:flutter_test/flutter_test.dart';
 import 'package:http/http.dart' as http;
@@ -73,8 +73,7 @@ void main() {
 
     test('scanReceipt uploads image with app SQLite items & categories',
         () async {
-      final tmpFile = File('${Directory.systemTemp.path}/test_receipt_v2.jpg');
-      await tmpFile.writeAsBytes([0xFF, 0xD8, 0xFF, 0xE0, 0x00, 0x10]);
+      final fakeBytes = Uint8List.fromList([0xFF, 0xD8, 0xFF, 0xE0, 0x00, 0x10]);
 
       final client = MockClient((req) async {
         expect(req.method, 'POST');
@@ -107,12 +106,12 @@ void main() {
       final service = AiApiService(client: client);
       final res = await service.scanReceipt(
         baseUrl: 'http://10.0.2.2:2323',
-        imagePath: tmpFile.path,
+        imageBytes: fakeBytes,
+        fileName: 'test_receipt_v2.jpg',
         items: sampleItems,
         categories: sampleCategories,
       );
 
-      await tmpFile.delete();
       expect(res.aiEnriched, isTrue);
       expect(res.purchaseDate, DateTime(2026, 12, 21));
       expect(res.items.length, 1);

@@ -4,7 +4,7 @@ import 'package:provider/provider.dart';
 import '../providers/inventory_provider.dart';
 import '../theme/app_theme.dart';
 import '../widgets/activity_history.dart';
-import '../widgets/backend_settings_sheet.dart';
+import '../widgets/camera_and_backend.dart';
 import '../widgets/fade_slide_in.dart';
 import '../widgets/gradient_widgets.dart';
 import '../widgets/hero_header.dart';
@@ -13,6 +13,7 @@ import '../widgets/log_usage.dart';
 import '../widgets/low_stock_section.dart';
 import '../widgets/scan_receipt_sheet.dart';
 import '../widgets/stock_summary_card.dart';
+
 
 /// Home — Dashboard.
 class HomeScreen extends StatelessWidget {
@@ -54,9 +55,9 @@ class HomeScreen extends StatelessWidget {
                     color: Colors.white.withAlpha(35),
                     shape: const CircleBorder(),
                     child: IconButton(
-                      tooltip: 'AI Backend Server',
+                      tooltip: 'Camera and Server Settings',
                       icon: const Icon(
-                        Icons.dns_rounded,
+                        Icons.camera_rounded,
                         color: Colors.white,
                         size: 20,
                       ),

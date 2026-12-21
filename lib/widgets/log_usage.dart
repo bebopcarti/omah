@@ -7,7 +7,7 @@ import '../models/stock_transaction.dart';
 import '../providers/inventory_provider.dart';
 import '../services/stock_service.dart';
 import '../theme/app_theme.dart';
-import 'backend_settings_sheet.dart';
+import 'camera_and_backend.dart';
 import 'gradient_widgets.dart';
 import 'item_card.dart';
 
@@ -28,17 +28,17 @@ class _LogUsageSheet extends StatefulWidget {
 }
 
 class _LogUsageSheetState extends State<_LogUsageSheet> {
-  // 0 = choose items manually, 1 = AI Quick Text
+  // 0 = pilih barang cepat, 1 = AI Quick Text
   int _selectedMode = 0;
+  bool _isSaving = false;
 
-  // Mode 0 state
+  // state untuk mode 0 (pilih barang cepat)
   final Map<int, double> _usageAmounts = {};
 
-  // Mode 1 state
+  // state untuk mode 1 (AI Quick Text)
   final _textController = TextEditingController();
   bool _isParsing = false;
-  bool _isSaving = false;
-  String? _errorMessage;
+  String? _statusNotice;
   List<ParsedUsageItem> _aiParsedItems = [];
 
   @override
@@ -47,50 +47,110 @@ class _LogUsageSheetState extends State<_LogUsageSheet> {
     super.dispose();
   }
 
-  Future<void> _analyzeUsageWithAi() async {
-    final text = _textController.text.trim();
-    if (text.isEmpty) return;
+  /// Offline client fallback (from 315117f) when Docker AI backend is unreachable.
+  List<ParsedUsageItem> _localFallbackUsageParse(
+    String input,
+    List<Item> availableItems,
+  ) {
+    final lowerInput = input.toLowerCase();
+    final matched = <ParsedUsageItem>[];
+
+    for (final item in availableItems) {
+      if (item.id == null || item.quantity <= 0) continue;
+      final itemNameLower = item.name.toLowerCase();
+      final firstWord = itemNameLower.split(' ').first;
+
+      if (lowerInput.contains(itemNameLower) ||
+          (firstWord.length >= 3 && lowerInput.contains(firstWord))) {
+        final regex = RegExp(
+          r'(\d+(?:[.,]\d+)?)\s*(?:ml|gr|g|kg|l|liter|pcs|pouch|pack|box|carton|item|butir|bungkus)?\s*(?:of\s+)?' +
+              RegExp.escape(firstWord),
+        );
+        final match = regex.firstMatch(lowerInput);
+        var parsedQty = 1.0;
+
+        if (match != null) {
+          final rawNum = double.tryParse(match.group(1)!.replaceAll(',', '.'));
+          if (rawNum != null && rawNum > 0) {
+            final fullMatch = match.group(0)!;
+            if ((item.unit.toLowerCase() == 'liter' ||
+                    item.unit.toLowerCase() == 'l' ||
+                    item.unit.toLowerCase() == 'kg') &&
+                (fullMatch.contains('ml') || fullMatch.contains('gr'))) {
+              parsedQty = rawNum / 1000;
+            } else {
+              parsedQty = rawNum;
+            }
+          }
+        }
+
+        final cappedQty = parsedQty.clamp(0.01, item.quantity);
+        matched.add(
+          ParsedUsageItem(
+            itemId: item.id,
+            name: item.name,
+            usedQuantity: double.parse(cappedQty.toStringAsFixed(3)),
+            unit: item.unit,
+          ),
+        );
+      }
+    }
+    return matched;
+  }
+
+  Future<void> _parseUsageText(List<Item> availableItems) async {
+    final input = _textController.text.trim();
+    if (input.isEmpty) return;
 
     setState(() {
       _isParsing = true;
-      _errorMessage = null;
+      _statusNotice = null;
       _aiParsedItems = [];
     });
 
     try {
       final provider = context.read<InventoryProvider>();
-      final items = await provider.parseUsageNaturalLanguage(text);
+      final items = await provider.parseUsageNaturalLanguage(
+        input,
+        availableItems: availableItems,
+      );
       if (!mounted) return;
       setState(() {
         _isParsing = false;
         _aiParsedItems = items;
         if (items.isEmpty) {
-          _errorMessage =
-              'No consumed items detected. Try specifying item names and amounts.';
+          _statusNotice =
+              'No matching items found in your Inventory. Try mentioning the item name.';
         }
       });
     } catch (e) {
       if (!mounted) return;
+      final fallback = _localFallbackUsageParse(input, availableItems);
       setState(() {
         _isParsing = false;
-        _errorMessage = e.toString();
+        _aiParsedItems = fallback;
+        _statusNotice = fallback.isNotEmpty
+            ? 'AI backend offline — matched locally from inventory.'
+            : e.toString();
       });
     }
   }
 
-  Future<void> _saveManualUsage(List<Item> inventoryItems) async {
+  Future<void> _submitManualUsage(
+    List<Item> availableItems,
+  ) async {
+    final provider = context.read<InventoryProvider>();
+    final messenger = ScaffoldMessenger.of(context);
+
     final selected = <ParsedUsageItem>[];
     for (final entry in _usageAmounts.entries) {
       if (entry.value <= 0) continue;
-      final item = inventoryItems.cast<Item?>().firstWhere(
-            (i) => i?.id == entry.key,
-            orElse: () => null,
-          );
+      final item = availableItems.where((i) => i.id == entry.key).firstOrNull;
       if (item == null) continue;
       selected.add(
         ParsedUsageItem(
+          itemId: item.id,
           name: item.name,
-          matchedItemId: item.id,
           usedQuantity: entry.value,
           unit: item.unit,
         ),
@@ -99,59 +159,52 @@ class _LogUsageSheetState extends State<_LogUsageSheet> {
     if (selected.isEmpty) return;
 
     setState(() => _isSaving = true);
-    try {
-      final provider = context.read<InventoryProvider>();
-      final res = await provider.applyUsageItems(
-        selected,
-        source: StockTransaction.sourceManual,
-        note: 'Daily Usage Log',
-      );
-      if (!mounted) return;
-      Navigator.pop(context);
-      final msg = res.warnings.isEmpty
-          ? 'Usage of ${res.applied} item(s) recorded!'
-          : 'Recorded ${res.applied} item(s). Note: ${res.warnings.join('; ')}';
-      ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(msg)));
-    } catch (e) {
-      if (!mounted) return;
-      setState(() => _isSaving = false);
-      ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(content: Text('Failed to record usage: $e')),
-      );
-    }
+    final res = await provider.applyUsageItems(
+      selected,
+      source: StockTransaction.sourceManual,
+      note: 'Daily usage log',
+    );
+
+    if (!mounted) return;
+    setState(() => _isSaving = false);
+    Navigator.pop(context);
+    messenger.showSnackBar(
+      SnackBar(
+        content: Text('Recorded usage for ${res.applied} item(s)!'),
+      ),
+    );
   }
 
-  Future<void> _saveAiUsage() async {
+  Future<void> _submitAiUsage() async {
     final selected = _aiParsedItems.where((u) => u.selected).toList();
     if (selected.isEmpty) return;
 
+    final provider = context.read<InventoryProvider>();
+    final messenger = ScaffoldMessenger.of(context);
+
     setState(() => _isSaving = true);
-    try {
-      final provider = context.read<InventoryProvider>();
-      final res = await provider.applyUsageItems(
-        selected,
-        source: StockTransaction.sourceAi,
-        note: _textController.text.trim(),
-      );
-      if (!mounted) return;
-      Navigator.pop(context);
-      final msg = res.warnings.isEmpty
-          ? 'AI usage log saved (${res.applied} item(s))!'
-          : 'Saved ${res.applied} item(s). Note: ${res.warnings.join('; ')}';
-      ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(msg)));
-    } catch (e) {
-      if (!mounted) return;
-      setState(() {
-        _isSaving = false;
-        _errorMessage = 'Failed to save usage: $e';
-      });
-    }
+    final res = await provider.applyUsageItems(
+      selected,
+      source: StockTransaction.sourceAi,
+      note: 'AI Quick Text: ${_textController.text.trim()}',
+    );
+
+    if (!mounted) return;
+    setState(() => _isSaving = false);
+    Navigator.pop(context);
+    final msg = res.warnings.isEmpty
+        ? 'Recorded usage for ${res.applied} item(s)!'
+        : 'Recorded ${res.applied} item(s). Note: ${res.warnings.join('; ')}';
+    messenger.showSnackBar(SnackBar(content: Text(msg)));
   }
 
   @override
   Widget build(BuildContext context) {
     final provider = context.watch<InventoryProvider>();
-    final items = provider.items.where((i) => i.quantity > 0).toList();
+    final availableItems = provider.items
+        .where((item) => item.id != null && item.quantity > 0)
+        .toList();
+
     final totalSelectedManual =
         _usageAmounts.values.where((v) => v > 0).length;
     final selectedAiCount = _aiParsedItems.where((u) => u.selected).length;
@@ -211,7 +264,7 @@ class _LogUsageSheetState extends State<_LogUsageSheet> {
                         ),
                       ),
                       Text(
-                        'Record materials used or consumed (FEFO)',
+                        'Enter the materials used or consumed',
                         style: TextStyle(fontSize: 12, color: Colors.black54),
                       ),
                     ],
@@ -250,16 +303,16 @@ class _LogUsageSheetState extends State<_LogUsageSheet> {
             ),
             const SizedBox(height: 16),
 
-            // MODE 0: MANUAL ITEM PICKER
+            // MODE 0: PILIH ITEM CEPAT
             if (_selectedMode == 0) ...[
-              if (items.isEmpty)
+              if (availableItems.isEmpty)
                 Container(
                   width: double.infinity,
                   padding: const EdgeInsets.all(16),
                   decoration: AppTheme.cardDecoration(),
                   child: const Text(
-                    'No available items in inventory yet. Add stock first.',
-                    style: TextStyle(fontSize: 13),
+                    'No available stock in Inventory to log usage.',
+                    style: TextStyle(fontSize: 13, color: Colors.black54),
                   ),
                 )
               else
@@ -267,10 +320,10 @@ class _LogUsageSheetState extends State<_LogUsageSheet> {
                   constraints: const BoxConstraints(maxHeight: 280),
                   child: ListView.separated(
                     shrinkWrap: true,
-                    itemCount: items.length,
+                    itemCount: availableItems.length,
                     separatorBuilder: (_, __) => const SizedBox(height: 8),
                     itemBuilder: (context, index) {
-                      final item = items[index];
+                      final item = availableItems[index];
                       final id = item.id!;
                       final used = _usageAmounts[id] ?? 0.0;
 
@@ -311,8 +364,9 @@ class _LogUsageSheetState extends State<_LogUsageSheet> {
                                 InkWell(
                                   onTap: used > 0
                                       ? () => setState(() {
-                                            _usageAmounts[id] = (used - 1)
-                                                .clamp(0, item.quantity);
+                                            final next = used - 1;
+                                            _usageAmounts[id] =
+                                                next < 0 ? 0 : next;
                                           })
                                       : null,
                                   child: Container(
@@ -351,8 +405,13 @@ class _LogUsageSheetState extends State<_LogUsageSheet> {
                                 InkWell(
                                   onTap: used < item.quantity
                                       ? () => setState(() {
-                                            _usageAmounts[id] = (used + 1)
-                                                .clamp(0, item.quantity);
+                                            final step =
+                                                (item.quantity - used) < 1
+                                                    ? (item.quantity - used)
+                                                    : 1.0;
+                                            _usageAmounts[id] = double.parse(
+                                              (used + step).toStringAsFixed(3),
+                                            );
                                           })
                                       : null,
                                   child: Container(
@@ -383,12 +442,12 @@ class _LogUsageSheetState extends State<_LogUsageSheet> {
                   label: _isSaving
                       ? 'Saving...'
                       : (totalSelectedManual > 0
-                          ? 'Record usage ($totalSelectedManual item)'
-                          : 'Select items used'),
+                          ? 'Record Usage ($totalSelectedManual item)'
+                          : 'Select the amount used'),
                   icon: Icons.check_rounded,
-                  onPressed: totalSelectedManual == 0 || _isSaving
+                  onPressed: (totalSelectedManual == 0 || _isSaving)
                       ? null
-                      : () => _saveManualUsage(items),
+                      : () => _submitManualUsage(availableItems),
                 ),
               ),
             ]
@@ -399,10 +458,10 @@ class _LogUsageSheetState extends State<_LogUsageSheet> {
                 controller: _textController,
                 maxLines: 2,
                 onChanged: (_) {
-                  if (_aiParsedItems.isNotEmpty || _errorMessage != null) {
+                  if (_aiParsedItems.isNotEmpty || _statusNotice != null) {
                     setState(() {
                       _aiParsedItems = [];
-                      _errorMessage = null;
+                      _statusNotice = null;
                     });
                   }
                 },
@@ -418,61 +477,54 @@ class _LogUsageSheetState extends State<_LogUsageSheet> {
                   ),
                 ),
               ),
-              const SizedBox(height: 8),
-              Wrap(
-                spacing: 8,
-                runSpacing: 6,
-                children: [
-                  ActionChip(
-                    label: const Text(
-                      'Use 3 eggs and 200ml of oil',
-                      style: TextStyle(fontSize: 11),
-                    ),
-                    onPressed: _isParsing
-                        ? null
-                        : () {
-                            _textController.text =
-                                'Finished cooking using 3 eggs and 200ml of oil';
-                            _analyzeUsageWithAi();
-                          },
-                  ),
-                  ActionChip(
-                    label: const Text(
-                      '1 pouch of dish soap used up',
-                      style: TextStyle(fontSize: 11),
-                    ),
-                    onPressed: _isParsing
-                        ? null
-                        : () {
-                            _textController.text =
-                                '1 pouch of dish soap used up';
-                            _analyzeUsageWithAi();
-                          },
-                  ),
-                ],
-              ),
+              if (availableItems.isNotEmpty) ...[
+                const SizedBox(height: 8),
+                Wrap(
+                  spacing: 8,
+                  runSpacing: 6,
+                  children: [
+                    for (final sample in availableItems.take(2))
+                      ActionChip(
+                        label: Text(
+                          'Used 1 ${sample.unit} ${sample.name}',
+                          style: const TextStyle(fontSize: 11),
+                        ),
+                        onPressed: _isParsing
+                            ? null
+                            : () {
+                                _textController.text =
+                                    'Used 1 ${sample.unit} ${sample.name}';
+                                _parseUsageText(availableItems);
+                              },
+                      ),
+                  ],
+                ),
+              ],
               const SizedBox(height: 14),
 
-              if (_errorMessage != null) ...[
+              if (_statusNotice != null) ...[
                 Container(
                   width: double.infinity,
-                  padding: const EdgeInsets.all(12),
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: 12,
+                    vertical: 8,
+                  ),
                   margin: const EdgeInsets.only(bottom: 12),
                   decoration: BoxDecoration(
-                    color: AppColors.outOfStock.withAlpha(24),
+                    color: AppColors.lowStock.withAlpha(24),
                     borderRadius: BorderRadius.circular(12),
                     border: Border.all(
-                      color: AppColors.outOfStock.withAlpha(80),
+                      color: AppColors.lowStock.withAlpha(80),
                     ),
                   ),
                   child: Row(
                     children: [
                       Expanded(
                         child: Text(
-                          _errorMessage!,
+                          _statusNotice!,
                           style: const TextStyle(
                             fontSize: 12,
-                            color: AppColors.outOfStock,
+                            color: AppColors.text,
                             fontWeight: FontWeight.w600,
                           ),
                         ),
@@ -493,9 +545,11 @@ class _LogUsageSheetState extends State<_LogUsageSheet> {
                 SizedBox(
                   width: double.infinity,
                   child: GradientButton(
-                    label: _isParsing ? 'Analyzing...' : 'Detect Usage with AI',
+                    label: _isParsing ? 'Analyzing...' : 'Usage Detection',
                     icon: Icons.auto_awesome_rounded,
-                    onPressed: _isParsing ? null : _analyzeUsageWithAi,
+                    onPressed: _isParsing
+                        ? null
+                        : () => _parseUsageText(availableItems),
                   ),
                 )
               else ...[
@@ -524,13 +578,9 @@ class _LogUsageSheetState extends State<_LogUsageSheet> {
                     itemBuilder: (context, index) {
                       final u = _aiParsedItems[index];
                       final matched = provider.findMatchingItem(
-                        matchedItemId: u.matchedItemId,
+                        itemId: u.itemId,
                         name: u.name,
                       );
-                      final notFound = matched == null;
-                      final exceedsStock =
-                          matched != null && u.usedQuantity > matched.quantity;
-
                       return Container(
                         margin: const EdgeInsets.only(bottom: 8),
                         padding: const EdgeInsets.symmetric(
@@ -565,33 +615,15 @@ class _LogUsageSheetState extends State<_LogUsageSheet> {
                             ),
                             const SizedBox(width: 10),
                             Expanded(
-                              child: Column(
-                                crossAxisAlignment: CrossAxisAlignment.start,
-                                children: [
-                                  Text(
-                                    matched?.name ?? u.name,
-                                    style: const TextStyle(
-                                      fontWeight: FontWeight.w700,
-                                    ),
-                                  ),
-                                  Text(
-                                    notFound
-                                        ? 'Not found in inventory'
-                                        : exceedsStock
-                                            ? 'Only ${StockService.formatQuantity(matched.quantity)} ${matched.unit} available'
-                                            : 'Available: ${StockService.formatQuantity(matched.quantity)} ${matched.unit}',
-                                    style: TextStyle(
-                                      fontSize: 11,
-                                      color: (notFound || exceedsStock)
-                                          ? AppColors.outOfStock
-                                          : AppColors.text.withAlpha(150),
-                                    ),
-                                  ),
-                                ],
+                              child: Text(
+                                matched?.name ?? u.name,
+                                style: const TextStyle(
+                                  fontWeight: FontWeight.w700,
+                                ),
                               ),
                             ),
                             Text(
-                              '-${StockService.formatQuantity(u.usedQuantity)} ${u.unit}',
+                              '-${StockService.formatQuantity(u.usedQuantity)} ${matched?.unit ?? u.unit}',
                               style: const TextStyle(
                                 fontWeight: FontWeight.w700,
                                 color: AppColors.outOfStock,
@@ -612,8 +644,9 @@ class _LogUsageSheetState extends State<_LogUsageSheet> {
                         ? 'Saving...'
                         : 'Confirm ($selectedAiCount)',
                     icon: Icons.check_rounded,
-                    onPressed:
-                        selectedAiCount == 0 || _isSaving ? null : _saveAiUsage,
+                    onPressed: selectedAiCount == 0 || _isSaving
+                        ? null
+                        : _submitAiUsage,
                   ),
                 ),
               ],

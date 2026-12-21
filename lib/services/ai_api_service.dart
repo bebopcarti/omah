@@ -1,6 +1,5 @@
 import 'dart:async';
 import 'dart:convert';
-import 'dart:io';
 
 import 'package:flutter/foundation.dart';
 import 'package:http/http.dart' as http;
@@ -142,7 +141,7 @@ class AiApiService {
       return BackendHealthStatus.error(
         'Connection timed out at $url. Check Docker container or Server URL.',
       );
-    } on SocketException {
+    } on http.ClientException {
       return BackendHealthStatus.error(
         'Cannot reach AI backend at $url. Check Docker container or Server URL.',
       );
@@ -153,21 +152,24 @@ class AiApiService {
 
   Future<ScannedReceiptResult> scanReceipt({
     required String baseUrl,
-    required String imagePath,
+    required Uint8List imageBytes,
+    required String fileName,
     required List<Item> items,
     required List<ItemCategory> categories,
   }) async {
     final url = normalizeBaseUrl(baseUrl);
+    final safeName = fileName.trim().isEmpty ? 'receipt.jpg' : fileName.trim();
     try {
       final request = http.MultipartRequest(
         'POST',
         Uri.parse('$url/api/v1/receipt/scan'),
       );
       request.files.add(
-        await http.MultipartFile.fromPath(
+        http.MultipartFile.fromBytes(
           'file',
-          imagePath,
-          contentType: _mediaTypeForPath(imagePath),
+          imageBytes,
+          filename: safeName,
+          contentType: _mediaTypeForPath(safeName),
         ),
       );
       request.fields['items_json'] = jsonEncode(_serializeItems(items));
@@ -191,7 +193,7 @@ class AiApiService {
       throw AiApiException(
         'Receipt scan timed out at $url. Try again or check Server URL.',
       );
-    } on SocketException {
+    } on http.ClientException {
       throw AiApiException(
         'Cannot reach AI backend at $url. Check Docker container or Server URL.',
       );
@@ -237,7 +239,7 @@ class AiApiService {
       throw AiApiException(
         'AI request timed out at $url. Check Docker container or Server URL.',
       );
-    } on SocketException {
+    } on http.ClientException {
       throw AiApiException(
         'Cannot reach AI backend at $url. Check Docker container or Server URL.',
       );
@@ -281,7 +283,7 @@ class AiApiService {
       throw AiApiException(
         'AI request timed out at $url. Check Docker container or Server URL.',
       );
-    } on SocketException {
+    } on http.ClientException {
       throw AiApiException(
         'Cannot reach AI backend at $url. Check Docker container or Server URL.',
       );
@@ -327,7 +329,7 @@ class AiApiService {
       rethrow;
     } on TimeoutException {
       throw AiApiException('Restock suggestion request timed out at $url.');
-    } on SocketException {
+    } on http.ClientException {
       throw AiApiException('Cannot reach AI backend at $url.');
     } catch (e) {
       throw AiApiException('Failed to fetch restock suggestions: $e');

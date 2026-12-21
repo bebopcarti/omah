@@ -1,8 +1,11 @@
 import os
+from pathlib import Path
 from typing import Optional
 
 from dotenv import load_dotenv
 
+_BACKEND_ENV = Path(__file__).resolve().parents[1] / ".env"
+load_dotenv(dotenv_path=_BACKEND_ENV)
 load_dotenv()
 
 DEFAULT_CATEGORIES: list[str] = [

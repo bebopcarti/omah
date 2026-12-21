@@ -9,14 +9,9 @@ import '../theme/app_theme.dart';
 import '../widgets/gradient_widgets.dart';
 
 /// Shopping — Shopping List + AI Suggested Restock.
-class ShoppingScreen extends StatefulWidget {
+class ShoppingScreen extends StatelessWidget {
   const ShoppingScreen({super.key});
 
-  @override
-  State<ShoppingScreen> createState() => _ShoppingScreenState();
-}
-
-class _ShoppingScreenState extends State<ShoppingScreen> {
   @override
   Widget build(BuildContext context) {
     final provider = context.watch<InventoryProvider>();
@@ -33,9 +28,7 @@ class _ShoppingScreenState extends State<ShoppingScreen> {
         label: const Text('Add'),
       ),
       body: RefreshIndicator(
-        onRefresh: () async {
-          await provider.refreshRestockSuggestions();
-        },
+        onRefresh: provider.refreshRestockSuggestions,
         child: ListView(
           padding: const EdgeInsets.fromLTRB(20, 20, 20, 96),
           children: [
@@ -47,108 +40,80 @@ class _ShoppingScreenState extends State<ShoppingScreen> {
             ),
             const SizedBox(height: 20),
 
-            // AI Suggested Restock
-            Row(
-              children: [
-                const Icon(
-                  Icons.auto_awesome_rounded,
-                  size: 18,
-                  color: AppColors.primary,
-                ),
-                const SizedBox(width: 6),
-                const SectionTitle('Suggested Restock'),
-                const Spacer(),
-                if (provider.isLoadingSuggestions)
-                  const SizedBox(
-                    width: 16,
-                    height: 16,
-                    child: CircularProgressIndicator(strokeWidth: 2),
-                  )
-                else ...[
-                  Text(
-                    '${suggestions.length} items',
-                    style: TextStyle(
-                      fontSize: 12,
-                      fontWeight: FontWeight.w600,
-                      color: AppColors.text.withAlpha(140),
-                    ),
+            // Bagian Suggested Restock (AI + SQLite fallback via InventoryProvider)
+            if (suggestions.isNotEmpty || provider.isLoadingSuggestions) ...[
+              Row(
+                children: [
+                  const Icon(
+                    Icons.auto_awesome_rounded,
+                    size: 18,
+                    color: AppColors.primary,
                   ),
-                  IconButton(
-                    tooltip: 'Refresh AI suggestions',
-                    visualDensity: VisualDensity.compact,
-                    icon: const Icon(
-                      Icons.refresh_rounded,
-                      size: 18,
-                      color: AppColors.primary,
-                    ),
-                    onPressed: provider.refreshRestockSuggestions,
-                  ),
-                ],
-              ],
-            ),
-            const SizedBox(height: 10),
-            if (suggestions.isNotEmpty) ...[
-              SizedBox(
-                height: 122,
-                child: ListView.separated(
-                  scrollDirection: Axis.horizontal,
-                  itemCount: suggestions.length,
-                  separatorBuilder: (_, __) => const SizedBox(width: 10),
-                  itemBuilder: (context, index) {
-                    final suggestion = suggestions[index];
-                    return _SuggestedRestockCard(
-                      suggestion: suggestion,
-                      onAdd: () async {
-                        final added =
-                            await provider.acceptRestockSuggestion(suggestion);
-                        if (context.mounted) {
-                          ScaffoldMessenger.of(context).showSnackBar(
-                            SnackBar(
-                              content: Text(
-                                added
-                                    ? '${suggestion.name} added to To Buy'
-                                    : '${suggestion.name} is already in To Buy',
-                              ),
-                            ),
-                          );
-                        }
-                      },
-                    );
-                  },
-                ),
-              ),
-              const SizedBox(height: 22),
-            ] else if (!provider.isLoadingSuggestions) ...[
-              Container(
-                width: double.infinity,
-                padding: const EdgeInsets.all(14),
-                decoration: AppTheme.cardDecoration(),
-                child: Row(
-                  children: [
-                    const Icon(
-                      Icons.check_circle_outline_rounded,
-                      color: AppColors.available,
-                      size: 20,
-                    ),
-                    const SizedBox(width: 10),
-                    Expanded(
-                      child: Text(
-                        provider.items.isEmpty
-                            ? 'Add items to Inventory to get AI restock suggestions.'
-                            : 'Everything looks well-stocked right now.',
-                        style: TextStyle(
-                          fontSize: 12,
-                          color: AppColors.text.withAlpha(170),
-                        ),
+                  const SizedBox(width: 6),
+                  const SectionTitle('Suggested Restock'),
+                  const Spacer(),
+                  if (provider.isLoadingSuggestions)
+                    const SizedBox(
+                      width: 16,
+                      height: 16,
+                      child: CircularProgressIndicator(strokeWidth: 2),
+                    )
+                  else ...[
+                    Text(
+                      '${suggestions.length} items',
+                      style: TextStyle(
+                        fontSize: 12,
+                        fontWeight: FontWeight.w600,
+                        color: AppColors.text.withAlpha(140),
                       ),
                     ),
+                    IconButton(
+                      tooltip: 'Refresh AI restock suggestions',
+                      visualDensity: VisualDensity.compact,
+                      icon: const Icon(
+                        Icons.refresh_rounded,
+                        size: 18,
+                        color: AppColors.primary,
+                      ),
+                      onPressed: provider.refreshRestockSuggestions,
+                    ),
                   ],
-                ),
+                ],
               ),
-              const SizedBox(height: 22),
+              const SizedBox(height: 10),
+              if (suggestions.isNotEmpty) ...[
+                SizedBox(
+                  height: 120,
+                  child: ListView.separated(
+                    scrollDirection: Axis.horizontal,
+                    itemCount: suggestions.length,
+                    separatorBuilder: (_, __) => const SizedBox(width: 10),
+                    itemBuilder: (context, index) {
+                      final suggestion = suggestions[index];
+                      return _SuggestedRestockCard(
+                        suggestion: suggestion,
+                        onAdd: () async {
+                          final added = await provider
+                              .acceptRestockSuggestion(suggestion);
+                          if (context.mounted && added) {
+                            ScaffoldMessenger.of(context).showSnackBar(
+                              SnackBar(
+                                content: Text(
+                                  '${suggestion.name} added to To Buy',
+                                ),
+                              ),
+                            );
+                          }
+                        },
+                      );
+                    },
+                  ),
+                ),
+                const SizedBox(height: 22),
+              ],
             ],
 
-            // To Buy
+            // Bagian To Buy
             const Align(
               alignment: Alignment.centerLeft,
               child: SectionTitle('To Buy'),
@@ -170,7 +135,7 @@ class _ShoppingScreenState extends State<ShoppingScreen> {
                   child: _ShoppingTile(item: s),
                 ),
 
-            // Purchased
+            // Bagian Purchased
             if (purchased.isNotEmpty) ...[
               const SizedBox(height: 20),
               Row(
@@ -291,12 +256,10 @@ class _SuggestedRestockCard extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final reasonColor = suggestion.priority == 'high'
-        ? AppColors.outOfStock
-        : AppColors.lowStock;
+    final isHigh = suggestion.priority == 'high';
 
     return Container(
-      width: 220,
+      width: 215,
       padding: const EdgeInsets.all(12),
       decoration: AppTheme.cardDecoration(),
       child: Column(
@@ -322,7 +285,7 @@ class _SuggestedRestockCard extends StatelessWidget {
                 overflow: TextOverflow.ellipsis,
                 style: TextStyle(
                   fontSize: 11,
-                  color: reasonColor,
+                  color: isHigh ? AppColors.outOfStock : AppColors.lowStock,
                   fontWeight: FontWeight.w600,
                 ),
               ),
@@ -380,17 +343,24 @@ class _SuggestedRestockCard extends StatelessWidget {
   }
 }
 
-typedef _PurchaseResult = ({
-  double quantity,
-  DateTime? expiryDate,
-  bool syncToInventory,
-});
+class _PurchaseResult {
+  final double qty;
+  final DateTime? expiryDate;
+  final bool syncToInventory;
+
+  const _PurchaseResult({
+    required this.qty,
+    required this.expiryDate,
+    required this.syncToInventory,
+  });
+}
 
 class _ShoppingTile extends StatelessWidget {
   final ShoppingItem item;
 
   const _ShoppingTile({required this.item});
 
+  /// Buka bottom sheet purchase confirmation & sinkronkan atomik ke Inventory + Batch
   Future<void> _openPurchaseConfirmation(BuildContext context) async {
     final provider = context.read<InventoryProvider>();
     final messenger = ScaffoldMessenger.of(context);
@@ -402,17 +372,24 @@ class _ShoppingTile extends StatelessWidget {
       builder: (_) => _PurchaseConfirmationSheet(item: item),
     );
 
-    if (result != null) {
-      await provider.purchaseShoppingItem(
-        item,
-        result.quantity,
-        expiryDate: result.expiryDate,
-        syncToInventory: result.syncToInventory,
-      );
-      messenger.showSnackBar(
-        SnackBar(content: Text('${item.name} marked as purchased')),
-      );
-    }
+    if (result == null) return;
+
+    await provider.purchaseShoppingItem(
+      item,
+      result.qty,
+      expiryDate: result.expiryDate,
+      syncToInventory: result.syncToInventory,
+    );
+
+    messenger.showSnackBar(
+      SnackBar(
+        content: Text(
+          result.syncToInventory
+              ? '${item.name} purchased & added to Inventory'
+              : '${item.name} marked as purchased',
+        ),
+      ),
+    );
   }
 
   @override
@@ -690,11 +667,14 @@ class _PurchaseConfirmationSheetState
                     setState(() => _error = 'Enter a quantity greater than 0');
                     return;
                   }
-                  Navigator.pop<_PurchaseResult>(context, (
-                    quantity: q,
-                    expiryDate: _expiryDate,
-                    syncToInventory: _addToInventory,
-                  ));
+                  Navigator.pop(
+                    context,
+                    _PurchaseResult(
+                      qty: q,
+                      expiryDate: _expiryDate,
+                      syncToInventory: _addToInventory,
+                    ),
+                  );
                 },
               ),
             ),

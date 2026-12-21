@@ -1,5 +1,6 @@
 import 'dart:math' as math;
 
+import 'package:flutter/foundation.dart';
 import 'package:path/path.dart';
 import 'package:sqflite/sqflite.dart';
 
@@ -36,9 +37,10 @@ class DatabaseHelper {
 
   // ------------------------------------------------------------------ Step 3.1
   Future<Database> _initDatabase() async {
-    final dbPath = await getDatabasesPath();
+    final path =
+        kIsWeb ? 'omahsaya.db' : join(await getDatabasesPath(), 'omahsaya.db');
     return openDatabase(
-      join(dbPath, 'omahsaya.db'),
+      path,
       version: 2,
       onCreate: _onCreate,
       onUpgrade: _onUpgrade,

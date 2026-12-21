@@ -5,6 +5,7 @@ import '../models/item.dart';
 import '../providers/inventory_provider.dart';
 import '../services/stock_service.dart';
 import '../theme/app_theme.dart';
+import 'item_detail.dart';
 import 'item_form_sheet.dart';
 import 'stock_adjustment_sheet.dart';
 
@@ -93,7 +94,7 @@ class ItemCard extends StatelessWidget {
       child: Material(
         color: Colors.transparent,
         child: InkWell(
-          onTap: () => showStockAdjustmentSheet(context, item),
+          onTap: () => showItemDetailSheet(context, item),
           child: IntrinsicHeight(
             child: Row(
               crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -211,7 +212,7 @@ class ItemCard extends StatelessWidget {
             title: const Text('Delete item?'),
             content: Text(
               '${item.name} will be removed from Inventory. '
-              'Its activity history is kept.',
+                  'Its activity history is kept.',
             ),
             actions: [
               TextButton(

@@ -1,5 +1,6 @@
 import 'dart:async';
 
+import 'package:camera/camera.dart';
 import 'package:flutter/foundation.dart';
 
 import '../database/database_helper.dart';
@@ -16,6 +17,7 @@ import '../services/stock_service.dart';
 /// Penghubung antara UI, database SQLite v2, dan backend AI/OCR Docker.
 class InventoryProvider extends ChangeNotifier {
   static const String _backendUrlKey = 'backend_url';
+  static const String _cameraNameKey = 'camera_name';
 
   final DatabaseHelper _db;
   final AiApiService _aiService;
@@ -41,6 +43,12 @@ class InventoryProvider extends ChangeNotifier {
   bool _isLoadingSuggestions = false;
   String? _suggestionsError;
 
+  // Camera selection state (Android & Chrome Web)
+  List<CameraDescription> _availableCameras = [];
+  String? _selectedCameraName;
+  bool _isLoadingCameras = false;
+  String? _cameraError;
+
   // ------------------------------------------------------------------ Getters
 
   bool get isLoading => _isLoading;
@@ -56,6 +64,24 @@ class InventoryProvider extends ChangeNotifier {
       List.unmodifiable(_restockSuggestions);
   bool get isLoadingSuggestions => _isLoadingSuggestions;
   String? get suggestionsError => _suggestionsError;
+
+  List<CameraDescription> get cameras => List.unmodifiable(_availableCameras);
+  String? get selectedCameraName => _selectedCameraName;
+  bool get isLoadingCameras => _isLoadingCameras;
+  String? get cameraError => _cameraError;
+
+  CameraDescription? get selectedCamera {
+    if (_availableCameras.isEmpty) return null;
+    if (_selectedCameraName != null) {
+      for (final cam in _availableCameras) {
+        if (cam.name == _selectedCameraName) return cam;
+      }
+    }
+    for (final cam in _availableCameras) {
+      if (cam.lensDirection == CameraLensDirection.back) return cam;
+    }
+    return _availableCameras.first;
+  }
 
   /// Search dan Category Filter bekerja bersamaan.
   List<Item> get filteredItems {
@@ -113,6 +139,10 @@ class InventoryProvider extends ChangeNotifier {
       if (savedUrl != null && savedUrl.trim().isNotEmpty) {
         _backendUrl = AiApiService.normalizeBaseUrl(savedUrl);
       }
+      final savedCamera = await _db.getSetting(_cameraNameKey);
+      if (savedCamera != null && savedCamera.trim().isNotEmpty) {
+        _selectedCameraName = savedCamera.trim();
+      }
       _categories = await _db.getCategories();
       await _reload();
       _restockSuggestions = await _computeLocalRestockFallback();
@@ -145,6 +175,43 @@ class InventoryProvider extends ChangeNotifier {
 
   Future<BackendHealthStatus> testBackendConnection([String? candidateUrl]) =>
       _aiService.checkHealth(candidateUrl ?? _backendUrl);
+
+  // ----------------------------------------------------------- Camera Config
+
+  Future<List<CameraDescription>> refreshCameras() async {
+    _isLoadingCameras = true;
+    _cameraError = null;
+    notifyListeners();
+    try {
+      final found = await availableCameras();
+      _availableCameras = found;
+      if (found.isNotEmpty) {
+        final hasSelected = _selectedCameraName != null &&
+            found.any((c) => c.name == _selectedCameraName);
+        if (!hasSelected) {
+          final preferred = found.firstWhere(
+            (c) => c.lensDirection == CameraLensDirection.back,
+            orElse: () => found.first,
+          );
+          _selectedCameraName = preferred.name;
+        }
+      }
+    } catch (e) {
+      _cameraError = 'Unable to access cameras: $e';
+    } finally {
+      _isLoadingCameras = false;
+      notifyListeners();
+    }
+    return _availableCameras;
+  }
+
+  Future<void> setSelectedCamera(String cameraName) async {
+    final trimmed = cameraName.trim();
+    if (trimmed.isEmpty) return;
+    _selectedCameraName = trimmed;
+    await _db.setSetting(_cameraNameKey, trimmed);
+    notifyListeners();
+  }
 
   // ----------------------------------------------------------- Helper Match
 
@@ -369,10 +436,14 @@ class InventoryProvider extends ChangeNotifier {
 
   // ------------------------------------------------------- AI Feature 1: OCR
 
-  Future<ScannedReceiptResult> scanReceiptImage(String imagePath) =>
+  Future<ScannedReceiptResult> scanReceiptImage(
+    Uint8List imageBytes, {
+    required String fileName,
+  }) =>
       _aiService.scanReceipt(
         baseUrl: _backendUrl,
-        imagePath: imagePath,
+        imageBytes: imageBytes,
+        fileName: fileName,
         items: _items,
         categories: _categories,
       );
