@@ -1,4 +1,4 @@
-import 'package:flutter/material.dart';
+import 'package:material_ui/material_ui.dart';
 import 'package:image_picker/image_picker.dart';
 import 'package:intl/intl.dart';
 import 'package:provider/provider.dart';
@@ -174,7 +174,9 @@ class _ScanReceiptSheetState extends State<_ScanReceiptSheet> {
                     crossAxisAlignment: CrossAxisAlignment.start,
                     children: [
                       Text(
-                        _step == 'confirm' ? 'Confirm Receipt' : 'Scan Receipt',
+                        _step == 'confirm'
+                            ? 'Confirm Receipt'
+                            : 'Scan Receipt',
                         style: const TextStyle(
                           fontSize: 18,
                           fontWeight: FontWeight.w800,
@@ -387,9 +389,6 @@ class _ScanReceiptSheetState extends State<_ScanReceiptSheet> {
                     separatorBuilder: (_, __) => const SizedBox(height: 10),
                     itemBuilder: (context, index) {
                       final item = _detectedItems[index];
-                      final showDetectedSub = item.detectedName.isNotEmpty &&
-                          item.detectedName.toLowerCase() !=
-                              item.name.toLowerCase();
                       return Opacity(
                         opacity: item.selected ? 1.0 : 0.5,
                         child: Container(
@@ -413,7 +412,7 @@ class _ScanReceiptSheetState extends State<_ScanReceiptSheet> {
                                       children: [
                                         Expanded(
                                           child: Text(
-                                            item.name,
+                                            item.normalizedName,
                                             style: const TextStyle(
                                               fontWeight: FontWeight.w700,
                                               fontSize: 14,
@@ -426,7 +425,7 @@ class _ScanReceiptSheetState extends State<_ScanReceiptSheet> {
                                             vertical: 2,
                                           ),
                                           decoration: BoxDecoration(
-                                            color: (item.itemId != null
+                                            color: (item.matchedItemId != null
                                                     ? AppColors.available
                                                     : AppColors.primary)
                                                 .withAlpha(24),
@@ -434,13 +433,13 @@ class _ScanReceiptSheetState extends State<_ScanReceiptSheet> {
                                                 BorderRadius.circular(6),
                                           ),
                                           child: Text(
-                                            item.itemId != null
+                                            item.matchedItemId != null
                                                 ? 'Matched'
                                                 : 'New',
                                             style: TextStyle(
                                               fontSize: 10,
                                               fontWeight: FontWeight.w700,
-                                              color: item.itemId != null
+                                              color: item.matchedItemId != null
                                                   ? AppColors.available
                                                   : AppColors.primary,
                                             ),
@@ -448,18 +447,6 @@ class _ScanReceiptSheetState extends State<_ScanReceiptSheet> {
                                         ),
                                       ],
                                     ),
-                                    if (showDetectedSub) ...[
-                                      const SizedBox(height: 1),
-                                      Text(
-                                        'OCR: ${item.detectedName}',
-                                        maxLines: 1,
-                                        overflow: TextOverflow.ellipsis,
-                                        style: TextStyle(
-                                          fontSize: 10,
-                                          color: AppColors.text.withAlpha(130),
-                                        ),
-                                      ),
-                                    ],
                                     const SizedBox(height: 2),
                                     Text(
                                       item.price != null
