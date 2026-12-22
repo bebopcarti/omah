@@ -6,6 +6,7 @@ import '../providers/inventory_provider.dart';
 import '../services/stock_service.dart';
 import '../theme/app_theme.dart';
 import 'scan_receipt_sheet.dart';
+import './item_voice.dart';
 
 /// Form Add Item / Edit Item dalam Bottom Sheet.
 /// Jumlah stok hanya bisa diisi saat menambah barang; perubahan berikutnya
@@ -189,6 +190,67 @@ class _ItemFormSheetState extends State<ItemFormSheet> {
                     ),
                   ),
                 ),
+                Container(
+                  width: double.infinity,
+                  decoration: BoxDecoration(
+                    color: AppColors.primary.withAlpha(20),
+                    borderRadius: BorderRadius.circular(14),
+                    border: Border.all(
+                      color: AppColors.primary.withAlpha(70),
+                    ),
+                  ),
+                  child: InkWell(
+                    borderRadius: BorderRadius.circular(14),
+                    onTap: () {
+                      final rootContext = Navigator.of(context).context;
+                      Navigator.pop(context);
+                      showVoiceLogSheet(rootContext,
+                        autoStart: true);
+                    },
+                    child: const Padding(
+                      padding: EdgeInsets.symmetric(
+                        horizontal: 14,
+                        vertical: 12,
+                      ),
+                      child: Row(
+                        children: [
+                          Icon(
+                            Icons.mic_none_rounded,
+                            color: AppColors.primary,
+                            size: 20,
+                          ),
+                          SizedBox(width: 10),
+                          Expanded(
+                            child: Column(
+                              crossAxisAlignment: CrossAxisAlignment.start,
+                              children: [
+                                Text(
+                                  'Add item with voice',
+                                  style: TextStyle(
+                                    fontWeight: FontWeight.w700,
+                                    fontSize: 13,
+                                    color: AppColors.primary,
+                                  ),
+                                ),
+                                Text(
+                                  'Snap receipt straight from your voice',
+                                  style: TextStyle(
+                                    fontSize: 11,
+                                    color: AppColors.text,
+                                  ),
+                                ),
+                              ],
+                            ),
+                          ),
+                          Icon(
+                            Icons.chevron_right_rounded,
+                            color: AppColors.primary,
+                          ),
+                        ],
+                      ),
+                    ),
+                  ),
+                )
               ],
               const SizedBox(height: 16),
               TextFormField(

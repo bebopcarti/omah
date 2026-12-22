@@ -111,10 +111,10 @@ class ParsedStockAction {
   final String name;
   final int? categoryId;
   final String category;
-  final double quantity;
+  double quantity;
   final String unit;
   final double minimumStock;
-  final DateTime? expiryDate;
+  DateTime? expiryDate;
   final String? note;
   bool selected;
 
@@ -153,7 +153,7 @@ class ParsedStockAction {
 class ParsedUsageItem {
   final int? itemId;
   final String name;
-  final double usedQuantity;
+  double usedQuantity;
   final String unit;
   bool selected;
 
@@ -171,6 +171,48 @@ class ParsedUsageItem {
         name: (json['name'] as String?) ?? 'Item',
         usedQuantity: ((json['used_quantity'] as num?) ?? 1).toDouble(),
         unit: (json['unit'] as String?) ?? 'pcs',
+      );
+}
+
+class VoiceStockParseResult {
+  final String transcript;
+  final List<ParsedStockAction> actions;
+  final bool aiPowered;
+
+  const VoiceStockParseResult({
+    required this.transcript,
+    required this.actions,
+    required this.aiPowered,
+  });
+
+  factory VoiceStockParseResult.fromJson(Map<String, dynamic> json) =>
+      VoiceStockParseResult(
+        transcript: (json['transcript'] as String?) ?? '',
+        aiPowered: json['ai_powered'] as bool? ?? false,
+        actions: ((json['actions'] as List<dynamic>?) ?? const [])
+            .map((e) => ParsedStockAction.fromJson(e as Map<String, dynamic>))
+            .toList(),
+      );
+}
+
+class VoiceUsageParseResult {
+  final String transcript;
+  final List<ParsedUsageItem> items;
+  final bool aiPowered;
+
+  const VoiceUsageParseResult({
+    required this.transcript,
+    required this.items,
+    required this.aiPowered,
+  });
+
+  factory VoiceUsageParseResult.fromJson(Map<String, dynamic> json) =>
+      VoiceUsageParseResult(
+        transcript: (json['transcript'] as String?) ?? '',
+        aiPowered: json['ai_powered'] as bool? ?? false,
+        items: ((json['items'] as List<dynamic>?) ?? const [])
+            .map((e) => ParsedUsageItem.fromJson(e as Map<String, dynamic>))
+            .toList(),
       );
 }
 

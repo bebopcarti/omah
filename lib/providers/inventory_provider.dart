@@ -633,6 +633,35 @@ class InventoryProvider extends ChangeNotifier {
     );
   }
 
+  // ------------------------------------------------ AI Feature 3b: Voice Log
+
+  Future<VoiceStockParseResult> parseStockVoice(
+    Uint8List audioBytes, {
+    required String fileName,
+  }) =>
+      _aiService.parseStockVoice(
+        baseUrl: _backendUrl,
+        audioBytes: audioBytes,
+        fileName: fileName,
+        items: _items,
+        categories: _categories,
+      );
+
+  Future<VoiceUsageParseResult> parseUsageVoice(
+    Uint8List audioBytes, {
+    required String fileName,
+    List<Item>? availableItems,
+  }) {
+    final pool = availableItems ??
+        _items.where((i) => i.id != null && i.quantity > 0).toList();
+    return _aiService.parseUsageVoice(
+      baseUrl: _backendUrl,
+      audioBytes: audioBytes,
+      fileName: fileName,
+      availableItems: pool,
+    );
+  }
+
   Future<({int applied, List<String> warnings})> applyUsageItems(
     List<ParsedUsageItem> usageItems, {
     required String source,

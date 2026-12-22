@@ -112,6 +112,17 @@ class AiApiService {
     return MediaType('image', 'jpeg');
   }
 
+  MediaType _audioMediaTypeForPath(String path) {
+    final lower = path.toLowerCase();
+    if (lower.endsWith('.wav')) return MediaType('audio', 'wav');
+    if (lower.endsWith('.mp3')) return MediaType('audio', 'mpeg');
+    if (lower.endsWith('.aac')) return MediaType('audio', 'aac');
+    if (lower.endsWith('.ogg')) return MediaType('audio', 'ogg');
+    if (lower.endsWith('.webm')) return MediaType('audio', 'webm');
+    if (lower.endsWith('.flac')) return MediaType('audio', 'flac');
+    return MediaType('audio', 'mp4');
+  }
+
   String _extractErrorDetail(String body, int statusCode) {
     try {
       final decoded = jsonDecode(body);
@@ -289,6 +300,108 @@ class AiApiService {
       );
     } catch (e) {
       throw AiApiException('Failed to parse usage text: $e');
+    }
+  }
+
+  Future<VoiceStockParseResult> parseStockVoice({
+    required String baseUrl,
+    required Uint8List audioBytes,
+    required String fileName,
+    required List<Item> items,
+    required List<ItemCategory> categories,
+  }) async {
+    final url = normalizeBaseUrl(baseUrl);
+    final safeName = fileName.trim().isEmpty ? 'voice.m4a' : fileName.trim();
+    try {
+      final request = http.MultipartRequest(
+        'POST',
+        Uri.parse('$url/api/v1/voice/parse-stock'),
+      );
+      request.files.add(
+        http.MultipartFile.fromBytes(
+          'file',
+          audioBytes,
+          filename: safeName,
+          contentType: _audioMediaTypeForPath(safeName),
+        ),
+      );
+      request.fields['items_json'] = jsonEncode(_serializeItems(items));
+      request.fields['categories_json'] =
+          jsonEncode(_serializeCategories(categories));
+
+      final streamed =
+          await _client.send(request).timeout(const Duration(seconds: 45));
+      final response = await http.Response.fromStream(streamed);
+      if (response.statusCode != 200) {
+        throw AiApiException(
+          _extractErrorDetail(response.body, response.statusCode),
+          statusCode: response.statusCode,
+        );
+      }
+      final map = jsonDecode(response.body) as Map<String, dynamic>;
+      return VoiceStockParseResult.fromJson(map);
+    } on AiApiException {
+      rethrow;
+    } on TimeoutException {
+      throw AiApiException(
+        'Voice analysis timed out at $url. Try again or check Server URL.',
+      );
+    } on http.ClientException {
+      throw AiApiException(
+        'Cannot reach AI backend at $url. Check Docker container or Server URL.',
+      );
+    } catch (e) {
+      throw AiApiException('Failed to analyze voice stock log: $e');
+    }
+  }
+
+  Future<VoiceUsageParseResult> parseUsageVoice({
+    required String baseUrl,
+    required Uint8List audioBytes,
+    required String fileName,
+    required List<Item> availableItems,
+  }) async {
+    final url = normalizeBaseUrl(baseUrl);
+    final safeName = fileName.trim().isEmpty ? 'voice.m4a' : fileName.trim();
+    try {
+      final request = http.MultipartRequest(
+        'POST',
+        Uri.parse('$url/api/v1/voice/parse-usage'),
+      );
+      request.files.add(
+        http.MultipartFile.fromBytes(
+          'file',
+          audioBytes,
+          filename: safeName,
+          contentType: _audioMediaTypeForPath(safeName),
+        ),
+      );
+      request.fields['available_items_json'] =
+          jsonEncode(_serializeItems(availableItems));
+
+      final streamed =
+          await _client.send(request).timeout(const Duration(seconds: 45));
+      final response = await http.Response.fromStream(streamed);
+      if (response.statusCode != 200) {
+        throw AiApiException(
+          _extractErrorDetail(response.body, response.statusCode),
+          statusCode: response.statusCode,
+        );
+      }
+      final map = jsonDecode(response.body) as Map<String, dynamic>;
+      return VoiceUsageParseResult.fromJson(map);
+    } on AiApiException {
+      rethrow;
+    } on TimeoutException {
+      throw AiApiException(
+        'Voice analysis timed out at $url. Try again or check Server URL.',
+      );
+    } on http.ClientException {
+      throw AiApiException(
+        'Cannot reach AI backend at $url. Check Docker container or Server URL.',
+      );
+    } catch (e) {
+      throw AiApiException('Failed to analyze voice usage log: $e');
     }
   }
 

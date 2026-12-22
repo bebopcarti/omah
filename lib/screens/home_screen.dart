@@ -138,7 +138,7 @@ class HomeScreen extends StatelessWidget {
                 Expanded(
                   child: _HomeQuickActionCard(
                     icon: Icons.document_scanner_rounded,
-                    label: 'Scan Struk',
+                    label: 'Scan Receipt',
                     onTap: () => showScanReceiptSheet(context),
                   ),
                 ),
