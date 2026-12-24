@@ -126,7 +126,6 @@ class _ItemDetailSheetState extends State<_ItemDetailSheet> {
         ),
       ),
     );
-    qtyController.dispose();
 
     if (confirmed != null && context.mounted) {
       final err = await context.read<InventoryProvider>().adjustStock(
@@ -241,8 +240,9 @@ class _ItemDetailSheetState extends State<_ItemDetailSheet> {
                     children: [
                       OutlinedButton.icon(
                         onPressed: () {
+                          final rootContext = Navigator.of(context).context;
                           Navigator.pop(context);
-                          showStockAdjustmentSheet(context, currentItem);
+                          showStockAdjustmentSheet(rootContext, currentItem);
                         },
                         icon: const Icon(Icons.tune_rounded, size: 18),
                         label: const Text('Adjust'),
@@ -259,8 +259,9 @@ class _ItemDetailSheetState extends State<_ItemDetailSheet> {
                       const SizedBox(width: 8),
                       IconButton(
                         onPressed: () {
+                          final rootContext = Navigator.of(context).context;
                           Navigator.pop(context);
-                          showItemFormSheet(context, item: currentItem);
+                          showItemFormSheet(rootContext, item: currentItem);
                         },
                         icon: const Icon(Icons.edit_outlined),
                         tooltip: 'Edit Item',

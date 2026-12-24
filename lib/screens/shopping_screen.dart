@@ -239,9 +239,6 @@ class ShoppingScreen extends StatelessWidget {
         unit: unit.text,
       );
     }
-    name.dispose();
-    qty.dispose();
-    unit.dispose();
   }
 }
 
